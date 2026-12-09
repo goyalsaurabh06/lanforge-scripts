@@ -10,6 +10,9 @@ import paramiko
 
 logger = logging.getLogger(__name__)
 
+CAPTURE_FILTER_WITH_TRAFFIC = 'type mgt or type data or (wlan[0] & 0xfc = 0x94)'
+CAPTURE_FILTER_WITHOUT_TRAFFIC = 'type mgt or (type data and ether proto 0x888e)'
+
 
 def prepare_roaming_interfaces(args, manager, port=8080):
     """Use supplied monitors or create monitors from the radio/channel arguments."""
@@ -52,11 +55,13 @@ class RoamingCapture:
     """Capture AP-to-AP movement, splitting segments when charging interrupts a run."""
 
     def __init__(self, host, output_path, interfaces, username='lanforge', password=None,
-                 key_filename=None, remote_base='/home/lanforge', test_prefix='zoom-roaming'):
+                 key_filename=None, remote_base='/home/lanforge', test_prefix='zoom-roaming',
+                 capture_filter=None):
         self.sniffer = RemoteSniffer(host, username, password=password, key_filename=key_filename,
                                      test_name=test_prefix + '-' + uuid.uuid4().hex[:12])
         self.output_path = output_path
         self.interfaces = interfaces
+        self.capture_filter = capture_filter
         self.remote_base = remote_base
         self.remote_folder = None
         self.route = None
@@ -81,7 +86,8 @@ class RoamingCapture:
             self.remote_folder = self.sniffer.create_remote_test_folder(self.remote_base)
         self.count += 1
         self.sniffer.pcap_name = f'{self.route[0]}-{self.route[1]}_{self.count}.pcap'
-        self.current_path = self.sniffer.start_sniff_for_triband(self.remote_folder, **self.interfaces)
+        self.current_path = self.sniffer.start_sniff_for_triband(
+            self.remote_folder, capture_filter=self.capture_filter, **self.interfaces)
 
     def pause(self):
         """Stop the active segment on the capture host while retaining its route."""
@@ -151,7 +157,8 @@ class RemoteSniffer:
             self.sftp.mkdir(remote_path)
         return remote_path
 
-    def start_sniff_for_triband(self, remote_dir, moni2g=None, moni5g=None, moni6g=None):
+    def start_sniff_for_triband(self, remote_dir, moni2g=None, moni5g=None, moni6g=None,
+                              capture_filter=None):
         """Start one tshark capture on the supplied monitor interfaces."""
         if self.ssh_client is None:
             raise RuntimeError('SSH connection not established')
@@ -164,6 +171,9 @@ class RemoteSniffer:
             raise ValueError('pcap_name must be a single file name')
         remote_path = posixpath.join(remote_dir, self.pcap_name)
         arguments = ['tshark']
+        # Set the default capture filter before -i so it applies to every interface.
+        if capture_filter:
+            arguments.extend(['-f', capture_filter])
         for interface in interfaces:
             arguments.extend(['-i', interface])
         arguments.extend(['-w', remote_path])

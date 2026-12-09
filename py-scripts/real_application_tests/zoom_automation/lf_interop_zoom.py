@@ -315,10 +315,11 @@ class ZoomAutomation(Realm):
                 raise ValueError('Roaming requires a capture host and at least one existing monitor interface')
             if self.wait_at_point < 0:
                 raise ValueError('--wait_at_point must be nonnegative')
-            from remote_sniffer import RoamingCapture
+            from remote_sniffer import RoamingCapture, CAPTURE_FILTER_WITH_TRAFFIC
             self.sniff_mgr = RoamingCapture(
                 resource_ip, self.path, sniff_interfaces, username=sniff_user,
-                password=sniff_password, key_filename=sniff_key, remote_base=sniff_remote_dir)
+                password=sniff_password, key_filename=sniff_key, remote_base=sniff_remote_dir,
+                capture_filter=CAPTURE_FILTER_WITH_TRAFFIC)
             self.robo_obj.capture_session = self.sniff_mgr
 
     def capture_at_ap(self, index, coordinate):

@@ -262,7 +262,7 @@ class BandSteeringTest(RobotClass):
 
     def perform_roam_robot(self, args):
         """Run robot movement with AP-to-AP captures and optional roaming analysis."""
-        from remote_sniffer import RoamingCapture, prepare_roaming_interfaces
+        from remote_sniffer import RoamingCapture, prepare_roaming_interfaces, CAPTURE_FILTER_WITHOUT_TRAFFIC
         if self.capture_session is not None:
             raise ValueError('A capture session is already attached to this robot')
         self.ap_coordinates = set(point.strip() for point in args.ap_coordinates.split(',') if point.strip())
@@ -274,7 +274,8 @@ class BandSteeringTest(RobotClass):
             args.resource_ip, args.result_dir or '.',
             prepare_roaming_interfaces(args, args.mgr_ip, args.port),
             username=args.sniff_user, password=args.sniff_password, key_filename=args.sniff_key,
-            remote_base=args.sniff_remote_dir, test_prefix='standalone-roaming')
+            remote_base=args.sniff_remote_dir, test_prefix='standalone-roaming',
+            capture_filter=CAPTURE_FILTER_WITHOUT_TRAFFIC)
         self.capture_session = capture
         self.roaming_wait = args.wait_at_point
         try:

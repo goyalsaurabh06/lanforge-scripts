@@ -374,12 +374,13 @@ class Youtube(Realm):
                     f'capture points missing from route={missing!r}')
             if self.wait_at_point < 0 or not resource_ip or not sniff_interfaces or not any(sniff_interfaces.values()):
                 raise ValueError('Roaming requires a capture host, monitor interfaces and a nonnegative wait')
-            from remote_sniffer import RoamingCapture
+            from remote_sniffer import RoamingCapture, CAPTURE_FILTER_WITH_TRAFFIC
             output_path = ui_report_dir or os.path.join(os.path.dirname(__file__), 'youtube_roaming_results')
             self.sniff_mgr = RoamingCapture(resource_ip, output_path, sniff_interfaces,
                                             username=sniff_user, password=sniff_password,
                                             key_filename=sniff_key, remote_base=sniff_remote_dir,
-                                            test_prefix='youtube-roaming')
+                                            test_prefix='youtube-roaming',
+                                            capture_filter=CAPTURE_FILTER_WITH_TRAFFIC)
             self.robo_obj.capture_session = self.sniff_mgr
 
     def capture_at_ap(self, coordinates, index, coordinate):
