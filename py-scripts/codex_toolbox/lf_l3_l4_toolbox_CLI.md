@@ -1,5 +1,7 @@
 # Codex Toolbox for LANforge
 
+Start with the [README](README.md) for examples by task, or use [Test case CLI options](tool_docs/testcase_options/README.md) to find flags and API references for a specific test.
+
 The Codex Toolbox is a separate copy in `lanforge-scripts/py-scripts/codex_toolbox/`. Run its commands from this folder or call them by path. The **Verified commands** section records lab results from earlier toolbox versions. The Codex copy has been checked offline.
 
 ## Quick start
