@@ -268,7 +268,7 @@ def logic(tb, rs):
         def json_post(self, url, data):
             pass
 
-    args = argparse.Namespace(hop=["h1=1.1.1:0-1", "h2=1.1.2"], roam_path=None, cycles=1, min=0, max=60,
+    args = argparse.Namespace(hop=["h1=1.1.1:0-1", "h2=1.1.2"], roam_path=None, cycles=1, min_db=0, max_db=60,
                               step_up_db=30, step_down_db=30, step_time=0, dwell=0)
     sweep = rs.AttenSweep(LF(), args)
     sleep, steps = rs.time.sleep, []
@@ -309,11 +309,13 @@ def suites_api(su, tb):
     except ValueError:
         pass
     a = tb.parse_args(su.command_line("toolbox", ["roam", "attenuators"], "10.0.0.1",
-                                      hop=["h1=1.1.3253", "h2=1.1.3264"], tests="udp", device_list="all"))
+                                      hop=["h1=1.1.3253", "h2=1.1.3264"], tests="udp", device_list="all",
+                                      min_db=5, max_db=60))
     assert a.hop == ["h1=1.1.3253", "h2=1.1.3264"], a.hop  # a repeatable option is repeated, not comma-joined
+    assert (a.min_db, a.max_db) == (5.0, 60.0), a
     a = tb.parse_args(su.command_line("toolbox", ["roam", "robot"], "10.0.0.1", robot_ip="10.0.0.2", waypoints="1,2",
-                                      tests="ftp", device_list="all"))
-    assert (a.robot_ip, a.waypoints) == ("10.0.0.2", "1,2"), a
+                                      tests="ftp", device_list="all", max_wait_time=90))
+    assert (a.robot_ip, a.waypoints, a.max_wait_time) == ("10.0.0.2", "1,2", 90), a
     a = tb.lf_create_station.parse_args(su.command_line("stations", ["connect"], "10.0.0.1", group_name="g1",
                                                         profile_name="lab", group=["g1=android"], yes=True))
     assert (a.group, a.group_name, a.yes) == (["g1=android"], "g1", True), a

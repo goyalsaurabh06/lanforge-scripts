@@ -765,7 +765,7 @@ def roam_robot(mgr, robot_ip, waypoints, tests="ftp", clients="all", upstream=No
         Options of `roam robot` (keyword = option without dashes):
             cycles= (default 1)          times round the waypoints, e.g. --waypoints 1,2,3 --cycles 2 = 1>2>3>1>2>3>1
                 (default 1)
-            time_to_reach= (default 60)  seconds allowed per waypoint
+            max_wait_time= (default 60)  maximum seconds to wait for arrival on each robot move, including the dock
             floorplan_json=              JSON with the floor plan image and its points (name, x / y as fractions of the
                 image, robot_pose x / y in metres), as candela-assist writes coordinates.json: the robot report draws
                 the path and the disconnect / BSSID-change markers on that plan
@@ -796,8 +796,8 @@ def roam_attenuators(mgr, hops, tests="udp", clients="all", upstream=None, mgr_p
             roam_path=                   hops to roam to in turn (first = start), default one cycle in --hop order back
                 to the first: hop1,hop2,..,hopN,hop1 (2 hops: hop1,hop2,hop1)
             cycles= (default 1)          times round the roam path, e.g. 3 = hop1>hop2>hop3>hop1 three times (default 1)
-            min= (default 0.0)           dB for the hop being roamed to (default 0 = attenuator minimum)
-            max= (default 95.0)          dB for every other hop (default 95 = attenuator maximum)
+            min_db= (default 0.0)        attenuation in dB for the destination hop (default 0)
+            max_db= (default 95.0)       attenuation in dB for every other hop (default 95)
             step_db= (default 5)         attenuation change per step, dB (default 5)
             step_up_db=                  dB added per step to a hop going far (default --step_db)
             step_down_db=                dB taken per step from the hop coming near (default --step_db)

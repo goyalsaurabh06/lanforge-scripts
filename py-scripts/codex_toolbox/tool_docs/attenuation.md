@@ -1,46 +1,36 @@
 # Attenuation
 
-Set `mgr`, `upstream`, and `client` as shown in the [README](../README.md#run-your-first-test). Use the attenuator IDs and module numbers from the **Attenuators** tab in the LANforge GUI.
+Find your attenuator IDs and module numbers in the **Attenuators** tab in the LANforge GUI. [Choose a test case with attenuation examples](test-house.md#choose-a-test-case).
 
 ## Run tests at each dB level
 
-```bash
-python3 lf_l3_l4_toolbox.py --mgr "$mgr" suite udp,ping \
-  --device_list "$client" --upstream "$upstream" --duration 30s \
-  --atten_steps 20,40,60 --atten 1.1.3253,1.1.3257 --atten_settle 15 \
-  --post_cleanup_cx
-```
-
-- `--atten_steps 20,40,60` runs the full suite on the same clients at 20, 40, and 60 dB.
-- `--atten 1.1.3253,1.1.3257` applies those levels to every module on the two listed attenuators. Omit `--atten` to use all attenuators.
-- `--atten_settle 15` waits 15 seconds after each change before starting traffic.
+- `--atten_steps` — Comma-separated attenuation levels in dB, such as `20,40,60`. By default, the suite runs once at the current attenuation.
+- `--atten` — Comma-separated attenuator IDs, such as `1.1.3253,1.1.3257`. The default is `all`. Each selected attenuator applies the same level to all its modules.
+- `--atten_settle` — Seconds to wait after changing to each level before starting the test. The default is 20 seconds.
 
 The toolbox writes a separate CSV for each level and restores the starting attenuation when the run ends.
 
 ## Roam between APs
 
-```bash
-python3 lf_l3_l4_toolbox.py --mgr "$mgr" roam attenuators \
-  --hop 'ap1=1.1.3253:0-1' --hop 'ap2=1.1.3257:0+2' \
-  --roam_path ap1,ap2,ap1 --cycles 2 --min 0 --max 60 \
-  --step_db 5 --step_time 1 --dwell 15 --settle 10s \
-  --tests udp,ping --device_list "$client" --upstream "$upstream" \
-  --post_cleanup_cx
-```
+To require AP-to-AP roaming, map the two hops to different APs and set the expected number of roams. [UDP attenuator roaming example](testcase_options/udp.md#fade-between-attenuator-paths)
 
-- `--hop NAME=ID:MODULES` — Define one AP's modules. `0-1` is a range, `0+2` selects two modules, and an ID alone selects all its modules. Use each module in one hop.
-- `--roam_path`, `--cycles` — Set the AP order and number of trips through it.
-- `--min`, `--max` — Set attenuation in dB for the target AP and for the other APs, respectively.
-- `--step_db`, `--step_time` — dB per fade step and seconds between steps. Use `--step_up_db` and `--step_down_db` for different step sizes.
-- `--settle`, `--dwell` — Set how long to wait before traffic starts and after each leg, respectively.
-- `--max_roam_time`, `--min_roams` — Set the maximum time in seconds for a roam and the minimum number of roams per client.
+- `--hop` / `--ap_atten` — Required. Define each hop with `NAME=ID:MODULES` and repeat the flag for each hop. Module numbers start at zero. `0-1` selects a range, `0+2` selects two modules, and an ID alone selects all its modules. Assign each module to one hop.
+- `--roam_path` — Comma-separated hop names in visiting order. By default, the path follows the order of the `--hop` flags and returns to the first hop.
+- `--min_db` — Attenuation for the destination AP. The default is 0 dB.
+- `--max_db` — Attenuation for the other APs. The default is 95 dB. Use values that satisfy `0 ≤ min_db < max_db ≤ 95`.
+- `--step_db` — Attenuation change per step. The default is 5 dB.
+- `--step_up_db` — dB added per step to the hop being left. The default is the `--step_db` value.
+- `--step_down_db` — dB removed per step from the destination hop. The default is the `--step_db` value.
+- `--step_time` — Time between fade steps. The default is 1 second.
 
-Traffic runs while the toolbox changes attenuation to encourage clients to roam between APs. The toolbox restores the starting levels afterward. Use `suite` if you need to test port resets.
+Traffic runs while the toolbox changes attenuation, and the toolbox restores the starting levels afterward. See [shared roaming options and defaults](test-house.md#shared-roaming-options) for `--tests`, `--cycles`, timing, and roam scoring. Use `suite` for port resets.
 
 ```bash
 python3 lf_l3_l4_toolbox.py roam attenuators --help
 ```
 
 ## LANforge API references
+
+See `add_run_args()` for fixed attenuation flags and `add_parsers()` for roaming flags. [`lf_l3_l4_toolbox.py`](../lf_l3_l4_toolbox.py) · [`toolbox_roaming_standalone.py`](../toolbox_roaming_standalone.py)
 
 Look up `set_attenuator` in **Info → API** in the LANforge GUI for the hardware parameters. The same command is documented in the CLI guide. The Python client lists those parameters in `post_set_attenuator()`. [`lanforge_api.py`](../../../lanforge_client/lanforge_api.py) · [LANforge CLI User Guide](https://www.candelatech.com/lfcli_ug.php)

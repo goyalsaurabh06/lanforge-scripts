@@ -1,8 +1,8 @@
-# Codex Toolbox for LANforge
+# Toolbox for LANforge
 
 Start with the [README](README.md) for examples by task, or use [Test case CLI options](tool_docs/testcase_options/README.md) to find flags and API references for a specific test.
 
-The Codex Toolbox is a separate copy in `lanforge-scripts/py-scripts/codex_toolbox/`. Run its commands from this folder or call them by path. The **Verified commands** section records lab results from earlier toolbox versions. The Codex copy has been checked offline.
+Run Toolbox commands from `lanforge-scripts/py-scripts/codex_toolbox/` or call them by path. The **Verified commands** section records lab results from earlier Toolbox versions. This version has been checked offline.
 
 ## Quick start
 
@@ -164,12 +164,12 @@ toolbox `--tests` run *while* the clients are moved: `attenuators` or `robot` (`
   unknown attenuator or module is refused).
 - Path: default one cycle in `--hop` order back to the first (hop1 > hop2 > hop3 > hop1; with 2 hops AP1 > AP2 > AP1),
   `--cycles N` repeats it, or `--roam_path` given explicitly.
-- Each leg: the hop being left goes from `--min` up to `--max` while the next hop comes down from `--max` to `--min`,
+- Each leg: the hop being left goes from `--min_db` up to `--max_db` while the next hop comes down from `--max_db` to `--min_db`,
   at the same time, every `--step_time` s by `--step_up_db` / `--step_down_db` (both default `--step_db`, 5); other
-  hops stay at `--max`; then `--dwell` s. `--min` / `--max` default to the attenuator range 0 / 95 dB (measured:
+  hops stay at `--max_db`; then `--dwell` s. `--min_db` / `--max_db` default to the attenuator range 0 / 95 dB (measured:
   200 dB reads back 95.0, below 0 refused). Starting values are restored at the end.
 - Robot: `--robot_ip`, `--waypoints` = names the robot knows and / or `x:y[:theta]` (metres, degrees), one cycle back
-  to the first point (1 > 2 > 1), `--cycles N`, `--dwell` s at each, `--time_to_reach` s per point. Reeman REST API
+  to the first point (1 > 2 > 1), `--cycles N`, `--dwell` s at each, `--max_wait_time` s per point. Reeman REST API
   (as lf_base_robo.py): waypoints checked against /reeman/position, battery > 20 % required, arrival = nav_status
   res 3 + within 0.5 m (pose), one re-send if it stops moving. Every run ends on the charging dock `--dock` (default
   `DockingStation`, must be a saved point), also after an error / Ctrl+C, then waits up to 30 s for the robot to
@@ -707,7 +707,7 @@ Attenuator map found by raising each to 50 dB (signal of one station per radio):
 One AP only (2E:B7:7C:E1:BC:4B ch 40 / 2E:B7:7C:E1:BC:4A ch 6), so no AP-to-AP roam is possible on this testbed.
 
 ```bash
-python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 attenuators --ap_atten "AP1=1.1.3253;AP2=1.1.3257" --roam_path AP1,AP2 --near 0 --far 50 --step_db 10 --step_time 2 --dwell 10 --min_roams 0 --tests http,udp --device_list 1.2.sta0110,1.2.sta0011 --upstream 1.1.eth3 --download 5M --upload 0 --settle 10s
+python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 attenuators --ap_atten "AP1=1.1.3253;AP2=1.1.3257" --roam_path AP1,AP2 --min_db 0 --max_db 50 --step_db 10 --step_time 2 --dwell 10 --min_roams 0 --tests http,udp --device_list 1.2.sta0110,1.2.sta0011 --upstream 1.1.eth3 --download 5M --upload 0 --settle 10s
 ```
 2026-11-09 — sweep under traffic: sta0011 -77 → -31 dBm as AP2 went 40 → 0 dB (track every second), udp 4.8-5.3 Mbps
 all along, 0 roams (single AP), all PASS, attenuators restored, nothing left.
@@ -715,19 +715,19 @@ all along, 0 roams (single AP), all PASS, attenuators restored, nothing left.
 ### Hops, min/max, step up/down, cycles (10.28.3.23)
 
 ```bash
-python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 attenuators --hop "hop1=1.1.3253:0-1,1.1.3257:0-1" --hop "hop2=1.1.3253:2-3,1.1.3257:2-3" --hop "hop3=1.1.3264" --cycles 2 --max 60 --step_db 30 --step_time 1 --dwell 2 --min_roams 0 --tests udp --device_list 1.2.sta0110,1.2.sta0054 --upstream 1.1.eth3 --download 2M --upload 0 --settle 5s
+python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 attenuators --hop "hop1=1.1.3253:0-1,1.1.3257:0-1" --hop "hop2=1.1.3253:2-3,1.1.3257:2-3" --hop "hop3=1.1.3264" --cycles 2 --max_db 60 --step_db 30 --step_time 1 --dwell 2 --min_roams 0 --tests udp --device_list 1.2.sta0110,1.2.sta0054 --upstream 1.1.eth3 --download 2M --upload 0 --settle 5s
 ```
 2026-11-09 — path hop1 > hop2 > hop3 > hop1 twice (6 legs); each leg the left hop 0 → 30 → 60 dB while the next
 60 → 30 → 0 dB. sta0054 (behind 3264) -29/-31 dBm whenever hop3 = 0 dB, -83/-92 otherwise; sta0110 (3253) -31/-32 dBm
 at hop1 / hop2 = 0 dB, -78/-85 at hop3. udp PASS, 0 roams (single AP), all attenuators back at 7.0 dB, nothing left.
-Same with `--max 60 --step_db 20` and the 3 clients sta0110/sta0011/sta0054: all PASS. Offline: `--step_up_db 30
+Same with `--max_db 60 --step_db 20` and the 3 clients sta0110/sta0011/sta0054: all PASS. Offline: `--step_up_db 30
 --step_down_db 10` → 0/60, 30/50, 60/40, 60/30, 60/20, 60/10, 60/0; shared module and unknown module refused.
 
 ### Robot (10.28.3.238, Reeman; clients on 10.28.3.23)
 
 ```bash
-python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 robot --robot_ip 10.28.3.238 --waypoints 1,2 --cycles 1 --dwell 5 --time_to_reach 90 --tests udp --device_list 1.1.sta0000,1.2.sta0110 --upstream 1.1.eth3 --download 2M --upload 0 --settle 5s
-python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 robot --robot_ip 10.28.3.238 --waypoints "10.11:-3.09,7.03:-2.43:90" --dwell 3 --time_to_reach 90 --tests udp --device_list 1.1.sta0000 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
+python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 robot --robot_ip 10.28.3.238 --waypoints 1,2 --cycles 1 --dwell 5 --max_wait_time 90 --tests udp --device_list 1.1.sta0000,1.2.sta0110 --upstream 1.1.eth3 --download 2M --upload 0 --settle 5s
+python3 toolbox_roaming_standalone.py --mgr 10.28.3.23 robot --robot_ip 10.28.3.238 --waypoints "10.11:-3.09,7.03:-2.43:90" --dwell 3 --max_wait_time 90 --tests udp --device_list 1.1.sta0000 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
 ```
 2026-11-09 — robot at DockingStation (battery 46 %, charging). Names: dock > 1 (10.15,-3.09) > 2 (7.08,-2.43) > 1
 (10.12,-3.10) > back to DockingStation; coordinates: same spots reached within ~5 cm (after requiring nav_status res 3).
@@ -738,8 +738,8 @@ robot, so signal did not change (control-path check only).
 ### Roaming from the toolbox (`lf_l3_l4_toolbox.py roam`), 10.28.3.23 + robot 10.28.3.238
 
 ```bash
-python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam attenuators --hop "hop1=1.1.3253" --hop "hop2=1.1.3257" --max 40 --step_db 20 --step_time 1 --dwell 2 --min_roams 0 --tests udp --device_list 1.2.sta0110,1.2.sta0011 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
-python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam robot --robot_ip 10.28.3.238 --waypoints 1,2 --dwell 3 --time_to_reach 90 --tests udp --device_list 1.1.sta0000 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
+python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam attenuators --hop "hop1=1.1.3253" --hop "hop2=1.1.3257" --max_db 40 --step_db 20 --step_time 1 --dwell 2 --min_roams 0 --tests udp --device_list 1.2.sta0110,1.2.sta0011 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
+python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam robot --robot_ip 10.28.3.238 --waypoints 1,2 --dwell 3 --max_wait_time 90 --tests udp --device_list 1.1.sta0000 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
 ```
 2026-11-09 — both exit 0, all PASS: hop1 > hop2 > hop1 (attenuators back to 7.0 dB); robot dock > 1 > 2 > 1 > dock
 (charging again). `roam robot|attenuators --help` lists exactly the standalone script's options (92 / 97).
@@ -747,7 +747,7 @@ python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam robot --robot_ip 10.28.3.238 -
 ### Robot cycles (`--waypoints` + `--cycles`), 10.28.3.238
 
 ```bash
-python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam robot --robot_ip 10.28.3.238 --waypoints 1,2 --cycles 2 --dwell 3 --time_to_reach 90 --tests udp --device_list 1.1.sta0000,1.2.sta0110 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
+python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam robot --robot_ip 10.28.3.238 --waypoints 1,2 --cycles 2 --dwell 3 --max_wait_time 90 --tests udp --device_list 1.1.sta0000,1.2.sta0110 --upstream 1.1.eth3 --download 2M --upload 0 --settle 3s
 ```
 2026-11-09 — path 1 > 2 > 1 > 2 > 1, every point reached (within ~0.1 m), udp PASS on both clients, exit 0, robot
 back on the dock and charging. Fixed on the way: a waypoint list that already ends on its first point (1,2,1) was
@@ -879,7 +879,7 @@ python3 lf_create_station.py --mgr 192.168.245.117 connect --device_list 1.1.ope
 ```bash
 # robot: saved point names, always ends on the charging dock (--dock, default DockingStation)
 python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 roam robot --robot_ip 10.28.3.238 --waypoints 1,2,3 --dwell 5 \
-  --time_to_reach 90 --tests udp,ping --device_list 1.2.wlan0 --upstream 1.1.eth2 --download 2M --upload 0 \
+  --max_wait_time 90 --tests udp,ping --device_list 1.2.wlan0 --upstream 1.1.eth2 --download 2M --upload 0 \
   --settle 5s --post_cleanup_cx
 ```
 2026-11-12 — parses; robot read-only: saved points DockingStation, 1..15, battery 33 %, docked. Dock-at-end
@@ -1436,8 +1436,8 @@ Generated from the argument parsers (`gen_cli_ref.py`).
 | `--hop`, `--ap_atten` |  | str | yes | hop name = attenuators[:modules], repeat --hop (or ';' between hops), modules 0-based N, N-M, N+M (none = all), each module in one hop only, e.g. --hop 'hop1=1.1.3253:0-1,1.1.3257:0+2' --hop 'hop2=1.1.3264:2-3' --hop 'hop3=1.1.3266' |
 | `--roam_path` |  | str |  | hops to roam to in turn (first = start), default one cycle in --hop order back to the first: hop1,hop2,..,hopN,hop1 (2 hops: hop1,hop2,hop1) |
 | `--cycles` | 1 | int |  | times round the roam path, e.g. 3 = hop1>hop2>hop3>hop1 three times (default 1) |
-| `--min`, `--near` | 0.0 | float |  | dB for the hop being roamed to (default 0 = attenuator minimum) |
-| `--max`, `--far` | 95.0 | float |  | dB for every other hop (default 95 = attenuator maximum) |
+| `--min_db` | 0.0 | float |  | Attenuation in dB for the destination hop. |
+| `--max_db` | 95.0 | float |  | Attenuation in dB for every other hop. |
 | `--step_db` | 5 | float |  | attenuation change per step, dB (default 5) |
 | `--step_up_db` |  | float |  | dB added per step to a hop going far (default --step_db) |
 | `--step_down_db` |  | float |  | dB taken per step from the hop coming near (default --step_db) |
@@ -1551,7 +1551,7 @@ Generated from the argument parsers (`gen_cli_ref.py`).
 | `--robot_ip` |  | str | yes | robot IP (Reeman API) |
 | `--waypoints` |  | str | yes | waypoint names the robot knows and / or x:y[:theta] (metres, degrees), e.g. p1,p2,3.2:1.5:90; one cycle = p1 > p2 > .. > p1 (a list already ending on its first point is kept as is) |
 | `--cycles` | 1 | int |  | times round the waypoints, e.g. --waypoints 1,2,3 --cycles 2 = 1>2>3>1>2>3>1 (default 1) |
-| `--time_to_reach` | 60 | int |  | seconds allowed per waypoint |
+| `--max_wait_time` | 60 | int |  | Maximum seconds to wait for arrival on each robot move, including the dock. |
 | `--dock` | DockingStation | str |  | the robot's charging dock (a saved point): every run ends there, also after an error / Ctrl+C (default DockingStation) |
 | `--tests` |  | str |  | toolbox tests running during the sweep, e.g. http,tcp,udp (--execution series = one sweep per test, parallel = all in one sweep); optional when every group has --group_tests |
 | `--dwell` | 15 | float |  | seconds to stay after each leg / waypoint (default 15) |

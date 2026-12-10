@@ -9,7 +9,7 @@ PURPOSE:
     second on the new one) and the traffic gap (no data received) are measured.
     Moving:
       attenuators  each AP behind its attenuator modules (--ap_atten); along --roam_path the next AP is brought near
-                   (--near dB) and every other AP pushed far (--far dB), --step_db every --step_time s, then --dwell s
+                   (--min_db) and every other AP pushed far (--max_db), --step_db every --step_time s, then --dwell s
       robot        a robot carrying the clients (real and / or virtual, any mix) drives a cycle through --waypoints
                    (names or x:y[:theta]) back to the first, --cycles times, --dwell s at each
     --execution series: every test gets its own full sweep; parallel: all tests in one sweep. The sweep sets the
@@ -147,7 +147,7 @@ class RobotSweep:
             else ("/cmd/nav_name", {"point": point})
         self.target, self.at = point, ""
         requests.post(self.url + cmd[0], json=cmd[1], timeout=10)
-        end, last, moved, resent = time.time() + self.args.time_to_reach, self.pose(), time.time(), False
+        end, last, moved, resent = time.time() + self.args.max_wait_time, self.pose(), time.time(), False
         while time.time() < end:
             time.sleep(1)
             if self.arrived(point, goal):
@@ -160,7 +160,7 @@ class RobotSweep:
                 requests.post(self.url + cmd[0], json=cmd[1], timeout=10)
                 moved, resent = time.time(), True
             last = now or last
-        logger.warning("robot did not reach %s within %ds", point, self.args.time_to_reach)
+        logger.warning("robot did not reach %s within %ds", point, self.args.max_wait_time)
         return False
 
     def turn(self, point, angle):
@@ -238,15 +238,15 @@ class AttenSweep:
     """Hops (an AP / place each) behind their own attenuator modules, any unique combination:
     --hop 'hop1=1.1.3253:0-1,1.1.3257:0+2' --hop 'hop2=1.1.3264' (or ';' between hops). Modules are 0-based:
     N, N-M, N+M..., none = every module of that attenuator; a module belongs to one hop only.
-    start(): first hop of the path at --min, every other hop at --max. sweep(): along the path (--roam_path, default
-    one cycle hop1 > hop2 > .. > hopN > hop1; --cycles N repeats it) the next hop goes down to --min while the others go
-    up to --max, all at the same time: every --step_time s a hop going far rises by --step_up_db and the hop coming
+    start(): first hop at --min_db, every other hop at --max_db. sweep(): along the path (--roam_path, default
+    one cycle hop1 > hop2 > .. > hopN > hop1; --cycles N repeats it), the next hop goes down to --min_db while the
+    others go up to --max_db. Every --step_time s a hop going far rises by --step_up_db and the hop coming
     near falls by --step_down_db (both default --step_db), then --dwell s."""
 
     def __init__(self, lf, args):
         self.lf, self.args, self.levels, self.hops = lf, args, {}, {}
-        if not ATTEN_MIN <= args.min < args.max <= ATTEN_MAX:
-            raise SystemExit("need %g <= --min < --max <= %g dB" % (ATTEN_MIN, ATTEN_MAX))
+        if not ATTEN_MIN <= args.min_db < args.max_db <= ATTEN_MAX:
+            raise SystemExit("need %g <= --min_db < --max_db <= %g dB" % (ATTEN_MIN, ATTEN_MAX))
         now = self.read()
         for spec in (s.strip() for v in args.hop for s in v.split(";") if s.strip()):
             hop, _, mods = spec.partition("=")
@@ -301,7 +301,7 @@ class AttenSweep:
         self.levels.update(levels)
 
     def target(self, near):
-        return {hop: self.args.min if hop == near else self.args.max for hop in self.hops}
+        return {hop: self.args.min_db if hop == near else self.args.max_db for hop in self.hops}
 
     def start(self):
         self.set(self.target(self.path[0]))
@@ -309,7 +309,7 @@ class AttenSweep:
     def sweep(self):
         a = self.args
         for near in self.path[1:]:
-            logger.info("roam leg -> %s at %g dB, others %g dB", near, a.min, a.max)
+            logger.info("roam leg -> %s at %g dB, others %g dB", near, a.min_db, a.max_db)
             goal = self.target(near)
             while any(abs(goal[h] - self.levels[h]) > 1e-6 for h in goal):
                 self.set({h: self.levels[h] + max(-a.step_down_db, min(a.step_up_db, goal[h] - self.levels[h]))
@@ -498,10 +498,10 @@ def add_parsers(sub):
                                        "back to the first: hop1,hop2,..,hopN,hop1 (2 hops: hop1,hop2,hop1)")
     p.add_argument("--cycles", type=int, default=1, help="times round the roam path, e.g. 3 = hop1>hop2>hop3>hop1 "
                                                          "three times (default 1)")
-    p.add_argument("--min", "--near", dest="min", type=float, default=ATTEN_MIN,
-                   help="dB for the hop being roamed to (default %g = attenuator minimum)" % ATTEN_MIN)
-    p.add_argument("--max", "--far", dest="max", type=float, default=ATTEN_MAX,
-                   help="dB for every other hop (default %g = attenuator maximum)" % ATTEN_MAX)
+    p.add_argument("--min_db", type=float, default=ATTEN_MIN,
+                   help="attenuation in dB for the destination hop (default %g)" % ATTEN_MIN)
+    p.add_argument("--max_db", type=float, default=ATTEN_MAX,
+                   help="attenuation in dB for every other hop (default %g)" % ATTEN_MAX)
     p.add_argument("--step_db", type=float, default=5, help="attenuation change per step, dB (default 5)")
     p.add_argument("--step_up_db", type=float, help="dB added per step to a hop going far (default --step_db)")
     p.add_argument("--step_down_db", type=float, help="dB taken per step from the hop coming near (default --step_db)")
@@ -515,7 +515,8 @@ def add_parsers(sub):
                         "one cycle = p1 > p2 > .. > p1 (a list already ending on its first point is kept as is)")
     p.add_argument("--cycles", type=int, default=1, help="times round the waypoints, e.g. --waypoints 1,2,3 "
                                                          "--cycles 2 = 1>2>3>1>2>3>1 (default 1)")
-    p.add_argument("--time_to_reach", type=int, default=60, help="seconds allowed per waypoint")
+    p.add_argument("--max_wait_time", type=int, default=60,
+                   help="maximum seconds to wait for arrival on each robot move, including the dock")
     p.add_argument("--floorplan_json",
                    help="JSON with the floor plan image and its points (name, x / y as fractions of the image, "
                         "robot_pose x / y in metres), as candela-assist writes coordinates.json: the robot report "
