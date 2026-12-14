@@ -516,7 +516,10 @@ WEBGUI_STATUS_COLUMNS = {"ping_test": "ping", "qos_test": "qos", "ftp_test": "ft
                          "rb_test": "rb", "zoom_test": "zoom", "teams_test": "teams"}
 # Suite live-view maps the combined report adds itself: test -> (label, image name prefix, metrics)
 SUITE_LIVE_VIEWS = {"yt_test": ("YouTube", "suite_youtube_test", ("buffer", "dropped")),
-                    "zoom_test": ("Zoom", "suite_zoom_test", ("video", "audio"))}
+                    "zoom_test": ("Zoom", "suite_zoom_test", ("video", "audio")),
+                    "teams_test": ("Microsoft Teams", "suite_teams_test", ("video", "audio")),
+                    "ftp_test": ("FTP", "suite_ftp_test", ("urls",)),
+                    "http_test": ("HTTP", "suite_http_test", ("urls",))}
 # The Test Suite report's floor maps: (test, map) -> (heading, explanation). Throughput's images are named after the
 # test (<test_name>_throughput_N.png, <test_name>_rssi_N.png), the others after SUITE_LIVE_VIEWS.
 SUITE_MAP_SECTIONS = {
@@ -550,6 +553,22 @@ SUITE_MAP_SECTIONS = {
         "Audio Bitrate Heatmap",
         "The heatmap below shows the average audio bitrate each wireless client sent from its location in the Test House. "
         "The color scale runs from low bitrate (red) to high bitrate (green)."),
+    ("teams_test", "video"): (
+        "Video Bitrate Heatmap",
+        "The heatmap below shows the average video bitrate each wireless client sent in the Microsoft Teams call from its location in "
+        "the Test House. The color scale runs from low bitrate (red) to high bitrate (green)."),
+    ("teams_test", "audio"): (
+        "Audio Bitrate Heatmap",
+        "The heatmap below shows the average audio bitrate each wireless client sent in the Microsoft Teams call from its location in "
+        "the Test House. The color scale runs from low bitrate (red) to high bitrate (green)."),
+    ("ftp_test", "urls"): (
+        "File Download Count Heatmap",
+        "The heatmap below shows how many times each wireless client downloaded the file over FTP from its location in the "
+        "Test House during the test. The color scale runs from few downloads (red) to the most downloads (green)."),
+    ("http_test", "urls"): (
+        "File Download Count Heatmap",
+        "The heatmap below shows how many times each wireless client downloaded the file over HTTP from its location in the "
+        "Test House during the test. The color scale runs from few downloads (red) to the most downloads (green)."),
 }
 
 
@@ -936,8 +955,9 @@ class MultiTraffic(Realm):
         Start the background ping on every device of the Test Suite run (all tests' device lists). Returns the
         Ping object, or None when it could not start (the report then says no ping results were collected).
         """
-        resources = {device for test_key in self.series_tests
-                     for device in str(getattr(self.args, f"{test_key[:-len('_test')]}_device_list", "") or "").split(",") if device}
+        # Each device as <shelf>.<resource>: Teams' list names ports ("1.12.wlan0"), the others resources ("1.12")
+        resources = {".".join(device.strip().split(".")[:2]) for test_key in self.series_tests
+                     for device in str(getattr(self.args, f"{test_key[:-len('_test')]}_device_list", "") or "").split(",") if device.strip()}
         try:
             devices = RealDevice(manager_ip=self.lanforge_ip, selected_bands=[])
             devices.get_devices()
@@ -998,11 +1018,12 @@ class MultiTraffic(Realm):
                 self.set_test_state(test_key, "failed")
 
     def stop_running_test(self, test_key):
-        """Ask the running YouTube/Zoom test to stop through its Flask stop endpoint; True once it answered."""
+        """Ask the running YouTube/Zoom/Teams test to stop through its Flask stop endpoint; True once it answered."""
         from urllib.error import URLError
         from urllib.request import urlopen
         endpoints = {"yt_test": "http://127.0.0.1:5002/stop_yt",
-                     "zoom_test": "http://127.0.0.1:5000/stop_zoom"}
+                     "zoom_test": "http://127.0.0.1:5000/stop_zoom",
+                     "teams_test": "http://127.0.0.1:5005/stop_teams"}
         if test_key not in endpoints:
             return True  # other tests check the running JSON themselves
         try:
@@ -1099,6 +1120,12 @@ class MultiTraffic(Realm):
             exit_code = 1
             logger.exception("Could not write the final Test Suite status")
         finally:
+            # Stop the multiprocessing Manager's server process (module-level `manager`): os._exit skips the shutdown a
+            # normal exit runs, and the Manager process was left behind after every Suite run
+            try:
+                manager.shutdown()
+            except Exception:
+                pass
             logging.shutdown()
             sys.stdout.flush()
             sys.stderr.flush()
@@ -2206,7 +2233,7 @@ class MultiTraffic(Realm):
         threshold_5g="60",
         threshold_2g="90",
         threshold_both="50",
-        ap_name="TestAP",
+        ap_name=None,  # no DUT Model in the report unless given, as the HTTP test page runs it (was "TestAP")
         lf_username="lanforge",
         lf_password="lanforge",
         ssh_port=22,
@@ -2440,85 +2467,95 @@ class MultiTraffic(Realm):
             self.http_obj_dict[ce][obj_name]["obj"].set_values()
             self.http_obj_dict[ce][obj_name]["obj"].precleanup()
             self.http_obj_dict[ce][obj_name]["obj"].build()
-            if client_type == 'Real':
-                self.http_obj_dict[ce][obj_name]["obj"].monitor_cx()
-                self.http_done_event.set()
-                self.http_rotate_done_event.set()
-                logger.info(f'Test started on the devices : {self.http_obj_dict[ce][obj_name]["obj"].port_list}')
-            test_time = datetime.datetime.now()
-            # Solution For Leap Year conflict changed it to %Y
-            test_time = test_time.strftime("%Y %d %H:%M:%S")
-            logger.info(f"Test started at {test_time}")
-            if self.http_obj_dict[ce][obj_name]["obj"].robot_test:
-                if self.current_exec != "parallel":
-                    self.http_obj_dict[ce][obj_name]["obj"].perform_robo()
-                else:
-                    if self.http_obj_dict[ce][obj_name]["obj"].rotation_list[0] != "":
-                        self.http_obj_dict[ce][obj_name]["obj"].rotation_enabled = True
+            try:
+                if client_type == 'Real':
+                    self.http_obj_dict[ce][obj_name]["obj"].monitor_cx()
+                    self.http_done_event.set()
+                    self.http_rotate_done_event.set()
+                    logger.info(f'Test started on the devices : {self.http_obj_dict[ce][obj_name]["obj"].port_list}')
+                test_time = datetime.datetime.now()
+                # Solution For Leap Year conflict changed it to %Y
+                test_time = test_time.strftime("%Y %d %H:%M:%S")
+                logger.info(f"Test started at {test_time}")
+                if self.http_obj_dict[ce][obj_name]["obj"].robot_test:
+                    if self.current_exec != "parallel":
+                        self.http_obj_dict[ce][obj_name]["obj"].perform_robo()
+                    else:
+                        if self.http_obj_dict[ce][obj_name]["obj"].rotation_list[0] != "":
+                            self.http_obj_dict[ce][obj_name]["obj"].rotation_enabled = True
 
-                    test_stopped_by_user = False
-                    for coordinate in range(len(self.http_obj_dict[ce][obj_name]["obj"].coordinate_list)):
-                        # print("Moving to coordinate:", coordinate)
-                        # self.robot_move_event.clear()
-                        if test_stopped_by_user:
-                            break
-                        test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish(coordinate=self.http_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate])
-                        if test_stopped_by_user:
-                            break
+                        test_stopped_by_user = False
+                        for coordinate in range(len(self.http_obj_dict[ce][obj_name]["obj"].coordinate_list)):
+                            # print("Moving to coordinate:", coordinate)
+                            # self.robot_move_event.clear()
+                            if test_stopped_by_user:
+                                break
+                            test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish(coordinate=self.http_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate])
+                            if test_stopped_by_user:
+                                break
 
-                        if abort or not robo_moved:
-                            break
-                        # If robot reached the coordinate
-                        if robo_moved:
-                            self.http_obj_dict[ce][obj_name]["obj"].current_coordinate = self.http_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate]
-                            # if no rotation mode
-                            if not self.http_obj_dict[ce][obj_name]["obj"].rotation_enabled:
-                                # Start the test
-                                self.http_done_event.clear()
-                                self.http_obj_dict[ce][obj_name]["obj"].start()
-                                test_stopped_by_user_http = self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(self.http_obj_dict[ce][obj_name]["obj"].duration)
-                                self.http_obj_dict[ce][obj_name]["obj"].stop()
-                                self.http_done_event.set()
-                                self.http_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
-                                if test_stopped_by_user_http:
-                                    break
-
-                            # if rotation mode
-                            else:
-                                for angle in range(len(self.http_obj_dict[ce][obj_name]["obj"].rotation_list)):
-                                    test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish_rotation(
-                                        coordinate=self.http_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate], angle=self.http_obj_dict[ce][obj_name]["obj"].rotation_list[angle])
-                                    if test_stopped_by_user:
+                            if abort or not robo_moved:
+                                break
+                            # If robot reached the coordinate
+                            if robo_moved:
+                                self.http_obj_dict[ce][obj_name]["obj"].current_coordinate = self.http_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate]
+                                # if no rotation mode
+                                if not self.http_obj_dict[ce][obj_name]["obj"].rotation_enabled:
+                                    # Start the test
+                                    self.http_done_event.clear()
+                                    self.http_obj_dict[ce][obj_name]["obj"].start()
+                                    test_stopped_by_user_http = self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(self.http_obj_dict[ce][obj_name]["obj"].duration)
+                                    self.http_obj_dict[ce][obj_name]["obj"].stop()
+                                    self.http_done_event.set()
+                                    self.http_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
+                                    if test_stopped_by_user_http:
                                         break
-                                    if robo_rotated:
-                                        self.http_obj_dict[ce][obj_name]["obj"].current_angle = self.http_obj_dict[ce][obj_name]["obj"].rotation_list[angle]
-                                        # self.http_monitor = True
-                                        self.http_done_event.clear()
-                                        self.http_rotate_done_event.clear()
-                                        self.http_rotate.set()
-                                        self.check_all_tests()
-                                        self.http_obj_dict[ce][obj_name]["obj"].start()
-                                        test_stopped_by_user_http = self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(self.http_obj_dict[ce][obj_name]["obj"].duration)
-                                        self.http_obj_dict[ce][obj_name]["obj"].stop()
-                                        self.http_done_event.set()
-                                        self.http_rotate_done_event.set()
-                                        self.http_rotate.clear()
-                                        # self.http_monitor = False
-                                        self.http_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
-                                        # If test is stopped by user
-                                        if test_stopped_by_user_http:
+
+                                # if rotation mode
+                                else:
+                                    for angle in range(len(self.http_obj_dict[ce][obj_name]["obj"].rotation_list)):
+                                        test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish_rotation(
+                                            coordinate=self.http_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate], angle=self.http_obj_dict[ce][obj_name]["obj"].rotation_list[angle])
+                                        if test_stopped_by_user:
                                             break
-            else:
-                self.http_obj_dict[ce][obj_name]["obj"].start()
-                if dowebgui:
-                    # FOR WEBGUI, -This fumction is called to fetch the runtime data from layer-4
-                    self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(duration)
-                elif client_type == 'Real':
-                    # To fetch runtime csv during runtime
-                    self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(duration)
+                                        if robo_rotated:
+                                            self.http_obj_dict[ce][obj_name]["obj"].current_angle = self.http_obj_dict[ce][obj_name]["obj"].rotation_list[angle]
+                                            # self.http_monitor = True
+                                            self.http_done_event.clear()
+                                            self.http_rotate_done_event.clear()
+                                            self.http_rotate.set()
+                                            self.check_all_tests()
+                                            self.http_obj_dict[ce][obj_name]["obj"].start()
+                                            test_stopped_by_user_http = self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(self.http_obj_dict[ce][obj_name]["obj"].duration)
+                                            self.http_obj_dict[ce][obj_name]["obj"].stop()
+                                            self.http_done_event.set()
+                                            self.http_rotate_done_event.set()
+                                            self.http_rotate.clear()
+                                            # self.http_monitor = False
+                                            self.http_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
+                                            # If test is stopped by user
+                                            if test_stopped_by_user_http:
+                                                break
                 else:
-                    time.sleep(duration)
-                self.http_obj_dict[ce][obj_name]["obj"].stop()
+                    self.http_obj_dict[ce][obj_name]["obj"].start()
+                    if dowebgui:
+                        # FOR WEBGUI, -This fumction is called to fetch the runtime data from layer-4
+                        self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(duration)
+                    elif client_type == 'Real':
+                        # To fetch runtime csv during runtime
+                        self.http_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv(duration)
+                    else:
+                        time.sleep(duration)
+                    self.http_obj_dict[ce][obj_name]["obj"].stop()
+            except Exception:
+                # Stop and remove the HTTP traffic before the error goes on (as when the test ends normally), so it
+                # does not keep running into the next Suite test
+                for step in (self.http_obj_dict[ce][obj_name]["obj"].stop, self.http_obj_dict[ce][obj_name]["obj"].postcleanup):
+                    try:
+                        step()
+                    except Exception:
+                        logger.exception("HTTP cleanup after an error failed")
+                raise
             # taking self.http_obj_dict[ce][obj_name]["obj"].data, which got updated in the monitor_for_runtime_csv method
             if client_type == 'Real':
                 uc_avg_val = self.http_obj_dict[ce][obj_name]["obj"].data['uc_avg']
@@ -2648,7 +2685,7 @@ class MultiTraffic(Realm):
 
         logger.info(f"total test duration {test_duration}")
         date = str(datetime.datetime.now()).split(",")[0].replace(" ", "-").split(".")[0]
-        duration = duration
+        duration_seconds = duration  # the report's Traffic Duration (hh:mm:ss), as the HTTP test passes it (args.duration)
         if int(duration) < 60:
             duration = str(duration) + "s"
         elif int(duration == 60) or (int(duration) > 60 and int(duration) < 3600):
@@ -2767,20 +2804,11 @@ class MultiTraffic(Realm):
             df1 = pd.DataFrame(self.http_obj_dict[ce][obj_name]["obj"].data_for_webui)
             df1.to_csv('{}/http_datavalues.csv'.format(self.http_obj_dict[ce][obj_name]["obj"].result_dir), index=False)
 
-        self.http_obj_dict[ce][obj_name]["obj"].generate_report(date, num_stations=num_stations,
-                                                                duration=duration, test_setup_info=test_setup_info, dataset=dataset, lis=self.lis,
-                                                                bands=bands, threshold_2g=threshold_2g, threshold_5g=threshold_5g,
-                                                                threshold_both=threshold_both, dataset2=dataset2, dataset1=dataset1,
-                                                                # summary_table_value=summary_table_value,
-                                                                result_data=result_data, rx_rate=rx_rate,
-                                                                test_rig=test_rig, test_tag=test_tag, dut_hw_version=dut_hw_version,
-                                                                dut_sw_version=dut_sw_version, dut_model_num=dut_model_num,
-                                                                dut_serial_num=dut_serial_num, test_id=test_id,
-                                                                test_input_infor=test_input_infor, csv_outfile=csv_outfile, report_path=self.result_path if not self.dowebgui else self.result_dir)
+        # the results are kept before the report is generated, so the Suite report still gets them if the HTTP report fails
         params = {
             "date": date,
             "num_stations": num_stations,
-            "duration": duration,
+            "duration": duration_seconds,
             "test_setup_info": test_setup_info,
             "dataset": dataset,
             "lis": self.lis,
@@ -2805,6 +2833,8 @@ class MultiTraffic(Realm):
             "report_path": self.result_path
         }
         self.http_obj_dict[ce][obj_name]["data"] = params.copy()
+        # HTTP's own report (webGUI: in the result folder)
+        self.http_obj_dict[ce][obj_name]["obj"].generate_report(**dict(params, report_path=self.result_path if not self.dowebgui else self.result_dir))
         if self.dowebgui:
             self.webgui_test_done("http")
 
@@ -3024,88 +3054,99 @@ class MultiTraffic(Realm):
                     self.ftp_obj_dict[ce][obj_name]["obj"].set_values()
                     self.ftp_obj_dict[ce][obj_name]["obj"].precleanup()
                     self.ftp_obj_dict[ce][obj_name]["obj"].build()
-                    if not self.ftp_obj_dict[ce][obj_name]["obj"].passes():
-                        logger.info(self.ftp_obj_dict[ce][obj_name]["obj"].get_fail_message())
-                        return False
+                    try:
+                        if not self.ftp_obj_dict[ce][obj_name]["obj"].passes():
+                            logger.info(self.ftp_obj_dict[ce][obj_name]["obj"].get_fail_message())
+                            return False
 
-                    if self.ftp_obj_dict[ce][obj_name]["obj"].clients_type == 'Real':
-                        self.ftp_obj_dict[ce][obj_name]["obj"].monitor_cx()
-                        logger.info(f'Test started on the devices : {self.ftp_obj_dict[ce][obj_name]["obj"].input_devices_list}')
-                    self.ftp_done_event.set()
-                    self.ftp_rotate_done_event.set()
-                    # First time stamp
-                    time1 = datetime.datetime.now()
-                    logger.info("Traffic started running at %s", time1)
-                    if self.ftp_obj_dict[ce][obj_name]["obj"].robot_test:
-                        if self.current_exec != "parallel":
-                            self.ftp_obj_dict[ce][obj_name]["obj"].perform_robo()
-                        else:
-                            if self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list[0] != "":
-                                self.ftp_obj_dict[ce][obj_name]["obj"].rotation_enabled = True
-                            for coordinate in range(len(self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list)):
-                                # self.robot_move_event.clear()
-                                # test_stopped_by_user,robo_moved, abort, robo_rotated = self.robo_controller(coord=coordinate)
-                                test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish(coordinate=self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate])
-                                if test_stopped_by_user:
-                                    break
-                                if abort or not robo_moved:
-                                    break
-                                # If robot reached the coordinate
-                                if robo_moved:
-                                    # if no rotation mode
-                                    self.ftp_obj_dict[ce][obj_name]["obj"].current_coordinate = self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate]
-                                    if not self.ftp_obj_dict[ce][obj_name]["obj"].rotation_enabled:
-                                        # Start the test
-                                        # self.ftp_monitor = True
-                                        self.ftp_done_event.clear()
-                                        self.ftp_obj_dict[ce][obj_name]["obj"].start(False, False)
-                                        test_stopped_by_user_ftp = self.ftp_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv()
-                                        self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor_for_real_devices()
-                                        self.ftp_obj_dict[ce][obj_name]["obj"].stop()
-                                        self.ftp_done_event.set()
-                                        # self.ftp_monitor = False
-                                        self.ftp_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
-                                        if test_stopped_by_user_ftp:
-                                            break
-                                    # if rotation mode
-                                    else:
-                                        for angle in range(len(self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list)):
-                                            test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish_rotation(
-                                                coordinate=self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate], angle=self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list[angle])
-                                            # If test is stopped by user during battery wait
-                                            if test_stopped_by_user:
+                        if self.ftp_obj_dict[ce][obj_name]["obj"].clients_type == 'Real':
+                            self.ftp_obj_dict[ce][obj_name]["obj"].monitor_cx()
+                            logger.info(f'Test started on the devices : {self.ftp_obj_dict[ce][obj_name]["obj"].input_devices_list}')
+                        self.ftp_done_event.set()
+                        self.ftp_rotate_done_event.set()
+                        # First time stamp
+                        time1 = datetime.datetime.now()
+                        logger.info("Traffic started running at %s", time1)
+                        if self.ftp_obj_dict[ce][obj_name]["obj"].robot_test:
+                            if self.current_exec != "parallel":
+                                self.ftp_obj_dict[ce][obj_name]["obj"].perform_robo()
+                            else:
+                                if self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list[0] != "":
+                                    self.ftp_obj_dict[ce][obj_name]["obj"].rotation_enabled = True
+                                for coordinate in range(len(self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list)):
+                                    # self.robot_move_event.clear()
+                                    # test_stopped_by_user,robo_moved, abort, robo_rotated = self.robo_controller(coord=coordinate)
+                                    test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish(
+                                        coordinate=self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate])
+                                    if test_stopped_by_user:
+                                        break
+                                    if abort or not robo_moved:
+                                        break
+                                    # If robot reached the coordinate
+                                    if robo_moved:
+                                        # if no rotation mode
+                                        self.ftp_obj_dict[ce][obj_name]["obj"].current_coordinate = self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate]
+                                        if not self.ftp_obj_dict[ce][obj_name]["obj"].rotation_enabled:
+                                            # Start the test
+                                            # self.ftp_monitor = True
+                                            self.ftp_done_event.clear()
+                                            self.ftp_obj_dict[ce][obj_name]["obj"].start(False, False)
+                                            test_stopped_by_user_ftp = self.ftp_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv()
+                                            self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor_for_real_devices()
+                                            self.ftp_obj_dict[ce][obj_name]["obj"].stop()
+                                            self.ftp_done_event.set()
+                                            # self.ftp_monitor = False
+                                            self.ftp_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
+                                            if test_stopped_by_user_ftp:
                                                 break
-                                            if robo_rotated:
-                                                self.ftp_obj_dict[ce][obj_name]["obj"].current_angle = self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list[angle]
-                                                # self.ftp_monitor = True
-                                                self.ftp_done_event.clear()
-                                                self.ftp_rotate_done_event.clear()
-                                                self.ftp_rotate.set()
-                                                self.check_all_tests()
-                                                self.ftp_obj_dict[ce][obj_name]["obj"].start(False, False)
-                                                test_stopped_by_user_ftp = self.ftp_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv()
-                                                self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor_for_real_devices()
-                                                self.ftp_obj_dict[ce][obj_name]["obj"].stop()
-                                                self.ftp_done_event.set()
-                                                self.ftp_rotate.clear()
-                                                self.ftp_rotate_done_event.set()
-                                                # self.ftp_monitor = False
-                                                self.ftp_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
-                                                # If test is stopped by user
-                                                if test_stopped_by_user_ftp:
+                                        # if rotation mode
+                                        else:
+                                            for angle in range(len(self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list)):
+                                                test_stopped_by_user, robo_moved, abort, robo_rotated = self.wait_for_all_tests_to_finish_rotation(
+                                                    coordinate=self.ftp_obj_dict[ce][obj_name]["obj"].coordinate_list[coordinate], angle=self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list[angle])
+                                                # If test is stopped by user during battery wait
+                                                if test_stopped_by_user:
                                                     break
+                                                if robo_rotated:
+                                                    self.ftp_obj_dict[ce][obj_name]["obj"].current_angle = self.ftp_obj_dict[ce][obj_name]["obj"].rotation_list[angle]
+                                                    # self.ftp_monitor = True
+                                                    self.ftp_done_event.clear()
+                                                    self.ftp_rotate_done_event.clear()
+                                                    self.ftp_rotate.set()
+                                                    self.check_all_tests()
+                                                    self.ftp_obj_dict[ce][obj_name]["obj"].start(False, False)
+                                                    test_stopped_by_user_ftp = self.ftp_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv()
+                                                    self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor_for_real_devices()
+                                                    self.ftp_obj_dict[ce][obj_name]["obj"].stop()
+                                                    self.ftp_done_event.set()
+                                                    self.ftp_rotate.clear()
+                                                    self.ftp_rotate_done_event.set()
+                                                    # self.ftp_monitor = False
+                                                    self.ftp_obj_dict[ce][obj_name]["obj"].update_stop_status_robot()
+                                                    # If test is stopped by user
+                                                    if test_stopped_by_user_ftp:
+                                                        break
 
-                    else:
-                        self.ftp_obj_dict[ce][obj_name]["obj"].start(False, False)
-                        # to fetch runtime values during the execution and fill the csv.
-                        if args.dowebgui or args.clients_type == "Real":
-                            self.ftp_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv()
-                            self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor_for_real_devices()
                         else:
-                            time.sleep(args.traffic_duration)
-                            self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor()
-                        self.ftp_obj_dict[ce][obj_name]["obj"].stop()
-                        logger.info("Traffic stopped running")
+                            self.ftp_obj_dict[ce][obj_name]["obj"].start(False, False)
+                            # to fetch runtime values during the execution and fill the csv.
+                            if args.dowebgui or args.clients_type == "Real":
+                                self.ftp_obj_dict[ce][obj_name]["obj"].monitor_for_runtime_csv()
+                                self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor_for_real_devices()
+                            else:
+                                time.sleep(args.traffic_duration)
+                                self.ftp_obj_dict[ce][obj_name]["obj"].my_monitor()
+                            self.ftp_obj_dict[ce][obj_name]["obj"].stop()
+                            logger.info("Traffic stopped running")
+                    except Exception:
+                        # Stop and remove the FTP traffic before the error goes on (as when the test ends normally), so it
+                        # does not keep running into the next Suite test
+                        for step in (self.ftp_obj_dict[ce][obj_name]["obj"].stop, self.ftp_obj_dict[ce][obj_name]["obj"].postcleanup):
+                            try:
+                                step()
+                            except Exception:
+                                logger.exception("FTP cleanup after an error failed")
+                        raise
 
                     self.ftp_obj_dict[ce][obj_name]["obj"].postcleanup()
                     time2 = datetime.datetime.now()
@@ -3133,26 +3174,16 @@ class MultiTraffic(Realm):
                 input_setup_info["Band Steering Cycles"] = args.cycles
         if args.dowebgui and (not self.robot_test or self.do_bandsteering):
             self.ftp_obj_dict[ce][obj_name]["obj"].data_for_webui["status"] = ["STOPPED"] * len(self.ftp_obj_dict[ce][obj_name]["obj"].url_data)
+            # Each client's <shelf>.<resource>, as in the live file: the webGUI places the client on the floor map by it
+            client_ids = (getattr(self.ftp_obj_dict[ce][obj_name]["obj"], "data", None) or {}).get("client_id") or []
+            if len(client_ids) == len(self.ftp_obj_dict[ce][obj_name]["obj"].url_data):
+                self.ftp_obj_dict[ce][obj_name]["obj"].data_for_webui["client_id"] = client_ids
 
             df1 = pd.DataFrame(self.ftp_obj_dict[ce][obj_name]["obj"].data_for_webui)
             df1.to_csv('{}/ftp_datavalues.csv'.format(self.ftp_obj_dict[ce][obj_name]["obj"].result_dir), index=False)
             # copying to home directory i.e home/user_name
             # self.ftp_obj_dict[ce][obj_name]["obj"].copy_reports_to_home_dir()
-        # Report generation when groups are specified
-        if args.group_name:
-            self.ftp_obj_dict[ce][obj_name]["obj"].generate_report(ftp_data, date, input_setup_info, test_rig=args.test_rig,
-                                                                   test_tag=args.test_tag, dut_hw_version=args.dut_hw_version,
-                                                                   dut_sw_version=args.dut_sw_version, dut_model_num=args.dut_model_num,
-                                                                   dut_serial_num=args.dut_serial_num, test_id=args.test_id,
-                                                                   bands=args.bands, csv_outfile=args.csv_outfile, local_lf_report_dir=args.local_lf_report_dir, config_devices=configuration, report_path=self.result_path if not self.dowebgui else self.result_dir)  # noqa: E501
-        # Generating report without group-specific device configuration
-        else:
-            self.ftp_obj_dict[ce][obj_name]["obj"].generate_report(ftp_data, date, input_setup_info, test_rig=args.test_rig,
-                                                                   test_tag=args.test_tag, dut_hw_version=args.dut_hw_version,
-                                                                   dut_sw_version=args.dut_sw_version, dut_model_num=args.dut_model_num,
-                                                                   dut_serial_num=args.dut_serial_num, test_id=args.test_id,
-                                                                   bands=args.bands, csv_outfile=args.csv_outfile, local_lf_report_dir=args.local_lf_report_dir, report_path=self.result_path if not self.dowebgui else self.result_dir)  # noqa: E501
-
+        # the results are kept before the report is generated, so the Suite report still gets them if the FTP report fails
         params = {
             "ftp_data": ftp_data,
             "date": date,
@@ -3173,6 +3204,8 @@ class MultiTraffic(Realm):
         if args.group_name:
             params["config_devices"] = configuration
         self.ftp_obj_dict[ce][obj_name]["data"] = params.copy()
+        # FTP's own report (webGUI: in the result folder)
+        self.ftp_obj_dict[ce][obj_name]["obj"].generate_report(**dict(params, report_path=self.result_path if not self.dowebgui else self.result_dir))
 
         if self.dowebgui:
             self.webgui_test_done("ftp")
@@ -6380,11 +6413,12 @@ class MultiTraffic(Realm):
         Configure and execute a Microsoft Teams automation test.
         This handles Teams client configuration and interaction over devices.
         """
+        completed = False   # True once the call ran to its end on at least one device
+        teams = None        # set before the try: the finally reads it, also after the early return below
         try:
             if self.dowebgui:
                 if not self.webgui_stop_check("teams"):
                     return False
-            teams = None
             logger_config = lf_logger_config.lf_logger_config()
             self.port_clean_up(5005)
             if log_level:
@@ -6459,6 +6493,9 @@ class MultiTraffic(Realm):
                 teams.run()
                 time.sleep(10)
                 teams.create_avg_data()
+            completed = bool(teams.real_sta_hostname)
+            if not completed:
+                logger.error("Teams test had no device to run on")
         except Exception as e:
             logger.error(f"AN ERROR OCCURED WHILE RUNNING TEST {e}")
             traceback.print_exc()
@@ -6466,14 +6503,21 @@ class MultiTraffic(Realm):
         finally:
             if teams is not None:
                 teams.stop_signal = True
+                # As lf_interop_teams.py's main(): stop the Wi-Fi analysis and background ping first (the report reads
+                # their results, and a ping left running would keep this process alive)
+                teams.stop_connectivity_monitoring()
                 if do_webUI:
                     teams.stop_test_in_webui()
                 teams.generate_report()
+                if self.dowebgui:
+                    self.webgui_test_done("teams")   # as YouTube / Zoom (a Suite run writes the test states itself)
                 logger.info("Waiting for Browser Cleanup at Client Side")
                 time.sleep(10)
                 logger.info("Browser Cleanup Completed")
                 if not teams.no_post_cleanup:
                     teams.generic_endps_profile.cleanup()
+                    if getattr(teams, "background_ping", None):
+                        teams.background_ping.cleanup()
                 logger.info(" Teams Test Completed")
                 teams.app = None
                 if self.current_exec == "parallel":
@@ -6483,7 +6527,7 @@ class MultiTraffic(Realm):
                         if self.teams_obj_dict["series"][f"teams_test_{i + 1}"]["obj"] is None:
                             self.teams_obj_dict["series"][f"teams_test_{i + 1}"]["obj"] = teams
                             break
-        return True
+        return completed   # was always True: a failed or empty Teams run showed as "done"
 
     # TODO This function can be useful in future to enable real application tests to run in parallel
     def browser_cleanup(self, rb_test=False, yt_test=False):
@@ -12809,7 +12853,8 @@ class MultiTraffic(Realm):
         # The test sections are built first: they work out each test's verdict, which the Test Suite section
         # summarizes. The Test Suite section is then placed in front of them.
         before_tests = len(report.html)
-        test_names = {"thput_test": "Throughput", "yt_test": "YouTube", "zoom_test": "Zoom"}
+        test_names = {"thput_test": "Throughput", "yt_test": "YouTube", "zoom_test": "Zoom", "teams_test": "Microsoft Teams",
+                      "ftp_test": "FTP", "http_test": "HTTP"}
         test_objects = {}
         for number, test_key in enumerate(self.series_tests, start=1):
             report.set_table_title(f"{number}. {test_names.get(test_key, test_key)} Test")
@@ -12824,7 +12869,8 @@ class MultiTraffic(Realm):
                 report.build_objective()
             if self.suite_live_view:
                 # The test's floor maps, one after another at the end of its section
-                for metric in {"thput_test": ("throughput", "rssi"), "yt_test": ("buffer", "dropped"), "zoom_test": ("video", "audio")}.get(test_key, ()):
+                for metric in {"thput_test": ("throughput", "rssi"), "yt_test": ("buffer", "dropped"), "zoom_test": ("video", "audio"),
+                               "teams_test": ("video", "audio"), "ftp_test": ("urls",), "http_test": ("urls",)}.get(test_key, ()):
                     self.add_suite_map(report, test_key, metric)
         tests_html = report.html[before_tests:]
         report.html = report.html[:before_tests]
@@ -12869,21 +12915,25 @@ class MultiTraffic(Realm):
         if suite_score is None:
             score_text, rating = "Unavailable", "Not rated (no test produced a score)"
         elif unscored:
-            score_text = (f"{suite_score:.2f} % ({', '.join(test_names.get(test_key, test_key) for test_key in scored)} only; "
+            score_text = (f"{suite_score:.2f} % ({', '.join(test_names.get(test_key, test_key) for test_key in scored)}; "
                           f"{', '.join(test_names.get(test_key, test_key) for test_key in unscored)} not scored)")
             rating = "Incomplete data"
         else:
             score_text, rating = f"{suite_score:.2f} %", lf_report_v2.classify_score_rating(suite_score)[0]
         devices = set()
         for test_key in self.series_tests:
-            devices.update(device for device in str(getattr(self.args, f"{test_key[:-len('_test')]}_device_list", "") or "").split(",") if device)
+            # Each device as <shelf>.<resource>, so "1.12" (throughput) and "1.12.wlan0" (Teams) count as one client
+            devices.update(".".join(device.strip().split(".")[:2])
+                           for device in str(getattr(self.args, f"{test_key[:-len('_test')]}_device_list", "") or "").split(",") if device.strip())
         traffic_tests = []
         for test_key in self.series_tests:
             obj = test_objects.get(test_key)
             if test_key == "thput_test" and obj is not None:
                 traffic_tests.append(f"Throughput ({str(obj.traffic_type).replace('lf_', '').upper()} {obj.direction})")
             else:
-                traffic_tests.append({"yt_test": "YouTube Streaming", "zoom_test": "Zoom"}.get(test_key, test_names.get(test_key, test_key)))
+                traffic_tests.append({"yt_test": "YouTube Streaming", "zoom_test": "Zoom", "teams_test": "Microsoft Teams Call",
+                                      "ftp_test": "FTP Test", "http_test": "HTTP Test"}
+                                     .get(test_key, test_names.get(test_key, test_key)))
         report.set_table_title("Overall Test Verdict")
         report.build_table_title()
         report.set_table_dataframe(pd.DataFrame({
@@ -12935,8 +12985,8 @@ class MultiTraffic(Realm):
             return
         ping = self.suite_ping
         if ping is not None and ping.bg_stats:
-            # Throughput's connectivity graph, drawn from this ping (it only reads background_ping)
-            througput_test.Throughput.add_background_ping_timeline_to_report(SimpleNamespace(background_ping=ping), report)
+            # The connectivity graph and the ping table: lf_interop_ping.py draws both (master d9671096 moved the graph
+            # there from lf_interop_throughput.py, whose add_background_ping_timeline_to_report no longer exists)
             ping.add_background_ping_to_report(report)
         else:
             report.set_obj_html(_obj_title="Client Connectivity Status Throughout the Test Duration",
@@ -13007,6 +13057,25 @@ class MultiTraffic(Realm):
                 else:
                     points.append(f"YouTube Streaming could not be scored: {summary['with_data']} of {summary['devices']} clients "
                                   f"supplied streaming data.")
+            elif test_key == "teams_test":
+                # Teams rates calls by MOS (1-5); the Suite score uses it as a percent of the best score (5)
+                if summary.get("score") is not None:
+                    points.append(f"Microsoft Teams calls were rated {summary['rating']} (average MOS {summary['mos']:.2f} / 5, "
+                                  f"{summary['score']:.2f}% for the Test Suite score): {summary['with_data']} of "
+                                  f"{summary['devices']} clients supplied call statistics.")
+                else:
+                    points.append(f"Microsoft Teams could not be scored: {summary['with_data']} of {summary['devices']} clients "
+                                  f"supplied call statistics.")
+            elif test_key in ("ftp_test", "http_test"):
+                name = "FTP" if test_key == "ftp_test" else "HTTP"
+                if summary.get("score") is not None:
+                    no_download = (f"; {summary['zero_downloads']} of them completed no download" if summary.get("zero_downloads")
+                                   else "; every client completed downloads")
+                    points.append(f"{name} file downloads were rated {summary['rating']} (average client score "
+                                  f"{summary['score']:.2f}%) across {summary['devices']} client{'' if summary['devices'] == 1 else 's'}"
+                                  f"{no_download}.")
+                else:
+                    points.append(f"{name} could not be scored: no client download results were collected.")
         # Connectivity over the whole run, from the Test Suite background ping
         ping = self.suite_ping
         if ping is not None and ping.bg_stats:
@@ -13046,6 +13115,38 @@ class MultiTraffic(Realm):
             "Rating": [rating for rating, _, _ in bands],
         }))
         report.rating_build_table("Rating", {label: color for _, label, color in lf_report_v2.SCORE_RATING_BANDS})
+
+    TEAMS_RATING_COLORS = {"Excellent": "#1e7e34", "Good": "#28a745", "Fair": "#f1c40f",
+                           "Poor": "#e67e22", "Bad": "#e74c3c", "N/A": "#6c757d"}
+
+    def add_teams_suite_table(self, report, teams, title, frame):
+        """
+        One of the Teams test's tables in the Test Suite report: its rating column as coloured badges, and after its
+        per-client MOS table, the MOS-to-rating scale (read from Teams' own rating function, so it always matches).
+        """
+        frame = frame.fillna("N/A")
+        report.set_table_title(title)
+        report.build_table_title()
+        report.set_table_dataframe(frame)
+        if "Rating" in frame.columns:
+            report.rating_build_table("Rating", self.TEAMS_RATING_COLORS)
+        else:
+            report.build_table()
+        if title.startswith("Per Client Device MOS Results"):
+            bands = []   # [rating, lowest MOS, highest MOS], best first
+            for hundredths in range(500, 99, -1):
+                mos = hundredths / 100
+                rating = teams.report_mos_rating(mos)
+                if bands and bands[-1][0] == rating:
+                    bands[-1][1] = mos
+                else:
+                    bands.append([rating, mos, mos])
+            report.set_table_title("MOS-to-rating scale used for each client")
+            report.build_table_title()
+            report.set_table_dataframe(pd.DataFrame({
+                "MOS (1-5)": [f"{low:.2f} – {high:.2f}" for _, low, high in bands],
+                "Rating": [rating for rating, _, _ in bands]}))
+            report.rating_build_table("Rating", self.TEAMS_RATING_COLORS)
 
     def add_suite_test_sections(self, report, test_key):
         """
@@ -13101,6 +13202,44 @@ class MultiTraffic(Realm):
             if title_block != -1:
                 report.html = report.html[:title_block] + scale_html + report.html[title_block:scale_start]
             return youtube
+        if test_key == "teams_test":
+            # Copy of the Teams test object, taken after its own report was written
+            teams = next((entry["obj"] for entry in self.teams_obj_dict["series"].values() if entry["obj"] is not None), None)
+            if teams is None:
+                return None
+            teams.report = report
+            # Its own report moved its per-device CSVs into its report folder; read them from there
+            moved_dir = getattr(teams, "report_path_date_time", None)
+            if moved_dir:
+                for item in teams.avg_csv_files_list:
+                    moved = os.path.join(moved_dir, os.path.basename(item["file"]))
+                    if not os.path.isfile(item["file"]) and os.path.isfile(moved):
+                        item["file"] = moved
+            ping = self.suite_ping
+            if ping is not None and ping.bg_stats:
+                # Teams' RSSI graph and its signal-strength key finding read each client's RSSI from its background
+                # ping (as when its test page runs it with Background Ping); here from the Test Suite ping, its clients only
+                own = {port: row for port, row in ping.bg_stats.items() if port in set(teams.real_sta_list or [])}
+                teams.background_ping = SimpleNamespace(bg_stats=own or dict(ping.bg_stats))
+            # The whole-run connectivity graph and ping table at the end of this report replace Teams' own ping section
+            teams.add_teams_ping_report = lambda: None
+            # As for Throughput / YouTube in this report: ratings as coloured badges (Teams' own colours, as on its
+            # verdict card), and the MOS-to-rating scale right after its per-client MOS table
+            teams.report_table = lambda title, frame: self.add_teams_suite_table(report, teams, title, frame)
+            teams.add_report_sections()
+            return teams
+        if test_key in ("ftp_test", "http_test"):
+            # FTP / HTTP: the test object and the report arguments stored after the run (one object per test)
+            obj_dict = self.ftp_obj_dict if test_key == "ftp_test" else self.http_obj_dict
+            entry = next((entry for entry in obj_dict["series"].values()
+                          if entry["obj"] is not None and entry["data"] is not None), None)
+            if entry is None:
+                return None
+            obj = entry["obj"]
+            # The whole-run connectivity graph and ping table at the end of this report replace the test's own
+            obj.background_ping = None
+            obj.add_report_sections(report, entry["data"])
+            return obj
         return None
 
     def generate_overall_report(self, test_results_df='', args_dict=None):
@@ -13576,38 +13715,6 @@ def validate_args(args):
                 logger.info(f"Arg validation check done for {test}")
 
 
-def build_throughput_line_graph(data_set, xaxis_name, yaxis_name, xaxis_categories, label, graph_image_name):
-    """Save a throughput-over-time line graph and return its file name (was Throughput.build_line_graph())."""
-    plt.figure(figsize=(15, 7))
-
-    color = ['forestgreen', 'c', 'r', 'g', 'b', 'p']
-    marker = ['s', 'o', 'v']
-    xaxis_categories = xaxis_categories[:-1]
-    data_set = [data[:-1] for data in data_set]
-    for i, data in enumerate(data_set):
-        plt.plot(xaxis_categories, data, color=color[i % len(color)], label=label[i], marker=marker[i % len(marker)])
-
-    plt.xlabel(xaxis_name, fontweight='bold', fontsize=15)
-    plt.ylabel(yaxis_name, fontweight='bold', fontsize=15)
-
-    data_size = len(xaxis_categories)
-    if data_size <= 60:
-        tick_positions = list(range(data_size))
-    else:
-        interval = data_size / 59
-        tick_positions = [round(i * interval) for i in range(60)]
-        tick_positions = sorted(set(min(data_size - 1, max(0, pos)) for pos in tick_positions))
-    tick_labels = [xaxis_categories[i] for i in tick_positions]
-    plt.xticks(ticks=tick_positions, labels=tick_labels, rotation=90)
-
-    plt.grid(True, linestyle=':')
-    plt.legend(loc="best", ncol=1)
-    plt.tight_layout()
-    plt.savefig(f"{graph_image_name}.png", dpi=96, bbox_inches="tight")
-    plt.close()
-    return f"{graph_image_name}.png"
-
-
 def normalise_time(value):
     if value is None:
         return value
@@ -13646,6 +13753,25 @@ def normalise_time(value):
         return value  # unknown suffix → unchanged
 
 
+def ftp_http_input_value(key, value):
+    """
+    FTP / HTTP inputs from --input_json in the form their code expects (JSON values are not converted like
+    command-line ones): a plain-number duration is minutes ("2" -> "2m"), bands a list, a plain-number file size
+    megabytes ("5" -> "5MB"), and the device list one comma-separated string.
+    """
+    if key == 'duration' and (isinstance(value, (int, float)) or str(value).strip().isdigit()):
+        return f"{int(float(value))}m"
+    if key == 'duration' and isinstance(value, str):
+        return value.strip().lower()   # validate_time and the tests accept only a lowercase s / m / h
+    if key == 'bands' and isinstance(value, str):
+        return [band.strip() for band in value.split(',') if band.strip()]
+    if key == 'file_size' and (isinstance(value, (int, float)) or str(value).strip().isdigit()):
+        return f"{int(float(value))}MB"
+    if key == 'device_list' and isinstance(value, list):
+        return ','.join(str(device).strip() for device in value)
+    return value
+
+
 def load_input_json(path, parser):
     """
     Read the --input_json file and return its values as argument defaults.
@@ -13682,6 +13808,8 @@ def load_input_json(path, parser):
         test_names.append(test)
         prefix = test[:-len('_test')]
         for key, value in entry.get('inputs', {}).items():
+            if prefix in ('ftp', 'http'):
+                value = ftp_http_input_value(key, value)
             add(f"{prefix}_{key}", value, test)
     if test_names:
         values['series_tests'] = ','.join(test_names)
@@ -15213,7 +15341,9 @@ def run_http_test(args, multi_traffic_obj: MultiTraffic):
         config=args.http_config,
         ssid=args.http_ssid,
         passwd=args.http_passwd,
-        security=args.http_security,
+        # Security only with an SSID (devices configured), as the HTTP test page runs it: else the report would show the
+        # default "open" for clients that may be on a WPA2 network
+        security=args.http_security if args.http_ssid else None,
         eap_method=args.http_eap_method,
         eap_identity=args.http_eap_identity,
         ieee8021x=args.http_ieee8021x,
@@ -15232,7 +15362,7 @@ def run_http_test(args, multi_traffic_obj: MultiTraffic):
         pk_passwd=args.http_pk_passwd,
         pac_file=args.http_pac_file,
         wait_time=args.http_wait_time,
-        dowebgui=args.dowebgui,
+        dowebgui="True" if args.dowebgui else False,  # HTTP reads Stop only when this is the string "True" (as for FTP)
         test_name=args.test_name,
         result_dir=args.result_dir,
         do_bandsteering=args.do_bandsteering,
@@ -15257,7 +15387,9 @@ def run_ftp_test(args, multi_traffic_obj: MultiTraffic):
         config=args.ftp_config,
         ssid=args.ftp_ssid,
         passwd=args.ftp_passwd,
-        security=args.ftp_security,
+        # Security only with an SSID (devices configured), as the FTP test page runs it: else the report would show the
+        # default "open" for clients that may be on a WPA2 network
+        security=args.ftp_security if args.ftp_ssid else None,
         eap_method=args.ftp_eap_method,
         eap_identity=args.ftp_eap_identity,
         ieee8021x=args.ftp_ieee8021x,
