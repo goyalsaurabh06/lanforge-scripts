@@ -69,6 +69,7 @@ import signal
 import platform
 import subprocess
 import requests
+import pickle
 import threading
 import argparse
 import pytz
@@ -246,6 +247,9 @@ class TeamsAutomation(Realm):
                 self.header = ['timestamp'] + self.video_stats_header
         self.data_store = {}
         self.stop_signal = False
+        # Set only by a Stop from the web UI (/stop_teams). stop_signal also ends each robot run and is reset for
+        # the next one; this one stays set, so the remaining points / angles are skipped too.
+        self.stop_requested = False
         self.robot_run_skipped = False
         self.device_issue_log = []
         self.missing_signal_logged = set()
@@ -258,7 +262,13 @@ class TeamsAutomation(Realm):
         self.monitor_start_time = None
         # Map each endpoint to its CX for safe cleanup.
         self.generic_cx_pairs = {}
-        self.path = os.path.join(os.getcwd(), "teams_test_results")
+        # Results folder: the web UI's report folder for a web UI run (its callers also set self.path to it),
+        # else teams_test_results in the working folder. Only the folder in use is created, so a web UI run
+        # (e.g. lf_multi_traffic.py's Test Suite, working folder py-scripts) leaves no empty teams_test_results.
+        if do_webui and report_dir:
+            self.path = report_dir
+        else:
+            self.path = os.path.join(os.getcwd(), "teams_test_results")
         if not os.path.exists(self.path):
             os.makedirs(self.path)
         self.do_webui = do_webui
@@ -644,8 +654,9 @@ class TeamsAutomation(Realm):
         if self.generic_endps_profile.create(ports=[self.real_sta_list[0]], real_client_os_types=[self.real_sta_os_types[0]]):
             logging.info('Real client generic endpoint creation completed.')
         else:
-            logging.error('Real client generic endpoint creation failed.')
-            exit(0)
+            # An error, not exit(0): exit code 0 made a caller (lf_multi_traffic.py's Test Suite) count the test as
+            # passed. The caller's normal finish (report, cleanup) still runs, as it did on exit(0).
+            raise RuntimeError(f"Real client generic endpoint creation failed for the host {self.real_sta_list[0]}")
 
         # Store the created endpoint-to-CX mapping.
         self.generic_cx_pairs[
@@ -675,9 +686,13 @@ class TeamsAutomation(Realm):
         host_reached_run = False
         host_missing_since = None
         host_missing_timeout = 40
+        host_failed_to_start = False
         # Keep polling even after the login callback arrives. Login completion
         # alone is not enough to proceed if the only CX is currently missing.
         while True:
+            if self.stop_requested:
+                logger.info("Stop requested while waiting for the host login; not starting the call.")
+                return False
             if time.monotonic() - wait_started >= login_timeout:
                 raise TimeoutError(
                     f"Host login did not complete within {login_timeout} seconds"
@@ -732,7 +747,11 @@ class TeamsAutomation(Realm):
                 if endp_status == "Stopped":
                     logging.error("Failed to Start the Host Device")
                     self.cleanup_generic_endpoints()
-                    os._exit(1)
+                    # Leave the loop and raise below: an error raised here would be taken by the except as
+                    # "endpoint missing" and retried. Not os._exit(1), which killed the process without a report
+                    # (and, in lf_multi_traffic.py's Test Suite, without passing the results back).
+                    host_failed_to_start = True
+                    break
                 if self.login_completed:
                     logger.info("Host login is complete and CX endpoint '%s' is available. Proceeding with participant creation.",
                                 host_endp)
@@ -765,6 +784,8 @@ class TeamsAutomation(Realm):
                         self.robot_run_skipped = True
                     return False
                 time.sleep(5)
+        if host_failed_to_start:
+            raise RuntimeError(f"The Teams host {self.real_sta_list[0]} failed to start (its CX endpoint stopped)")
 
     def create_android(
         self,
@@ -1208,7 +1229,10 @@ class TeamsAutomation(Realm):
     def run(self):
         self.create_host()
         if not self.wait_for_login():
-            logger.error("Teams test stopped before participant creation because the host CX did not recover.")
+            if self.stop_requested:
+                logger.info("Teams test stopped by the user before participant creation.")
+            else:
+                logger.error("Teams test stopped before participant creation because the host CX did not recover.")
             if self.do_robo:
                 self.archive_mobile_logs_for_robot_run()
                 self.reset_variables_for_next_run()
@@ -1243,6 +1267,9 @@ class TeamsAutomation(Realm):
 
     def run_robo_test(self):
         for coord in self.coordinates:
+            if self.stop_requested:
+                logger.info("Stop requested: skipping the remaining coordinates.")
+                break
             self.robo_obj.wait_for_battery()
             matched, aborted = self.robo_obj.move_to_coordinate(coord=coord)
             if matched:
@@ -1258,6 +1285,9 @@ class TeamsAutomation(Realm):
 
             if self.rotations_enabled:
                 for rotation in self.rotations:
+                    if self.stop_requested:
+                        logger.info("Stop requested: skipping the remaining angles.")
+                        break
                     self.robo_obj.wait_for_battery()
                     rotated = self.robo_obj.rotate_angle(angle_degree=rotation)
                     if rotated:
@@ -1330,19 +1360,24 @@ class TeamsAutomation(Realm):
             - Table of BSSID change events
             """
 
-            report_dir = self.path
-
-            if not report_dir or not os.path.isdir(report_dir):
-                logger.error(f"Bandsteering report: invalid report dir: {report_dir}")
+            # The CSVs are in self.path until the report moves them into its own folder (report_path_date_time);
+            # a combined report (the lf_multi_traffic.py Test Suite) adds these sections after that move
+            report_dirs = [folder for folder in (self.path, getattr(self, "report_path_date_time", None))
+                           if folder and os.path.isdir(folder)]
+            if not report_dirs:
+                logger.error(f"Bandsteering report: invalid report dir: {self.path}")
                 return
 
-            logging.info(f"Bandsteering report dir: {report_dir}")
+            logging.info(f"Bandsteering report dirs: {report_dirs}")
 
-            # Search for CSV files in self.path
-            csv_files = []
-            for hostname in self.real_sta_hostname:
-                csv_pattern = os.path.join(report_dir, f"*{hostname}*.csv")
-                csv_files.extend(glob.glob(csv_pattern))
+            # Each device's CSVs, from the first folder that has a file of that name
+            csv_files, seen = [], set()
+            for report_dir in report_dirs:
+                for hostname in self.real_sta_hostname:
+                    for csv_file in sorted(glob.glob(os.path.join(report_dir, f"*{hostname}*.csv"))):
+                        if os.path.basename(csv_file) not in seen:
+                            seen.add(os.path.basename(csv_file))
+                            csv_files.append(csv_file)
             logging.info(f"Bandsteering CSV files found: {csv_files}")
 
             if not csv_files:
@@ -1808,76 +1843,10 @@ class TeamsAutomation(Realm):
                 "LANforge Interop<br>Microsoft Teams Call Test<br>"
                 "<span style='font-size:0.55em;'>(Real Client Performance Validation)</span>")
             self.report.build_banner()
-            if self.audio and self.video:
-                mos_scope = "audio, video and overall"
-            elif self.audio:
-                mos_scope = "audio and overall"
-            elif self.video:
-                mos_scope = "video and overall"
-            else:
-                mos_scope = "overall"
-            self.report.set_obj_html(_obj_title="Test Overview", _obj=(
-                "The objective is to conduct automated Microsoft Teams call tests across multiple laptops and "
-                "Android devices to gather statistics on audio and video performance. The test collects these "
-                "statistics, stores them in a CSV file and generates the graphs below. Call quality is summarised "
-                "as a Mean Opinion Score (MOS) on a 1–5 scale for {}.".format(mos_scope)))
-            self.report.build_objective()
-
-            report_frames = []
-            for item in self.avg_csv_files_list:
-                frame = pd.read_csv(item["file"])
-                report_frames.append((item, frame))
-            # Average each device's available run scores first, giving each device equal weight.
-            mos_frames = [self.report_mos_rows(frame, item) for item, frame in report_frames]
-            combined = pd.concat(mos_frames, ignore_index=True) if mos_frames else self.report_mos_rows(pd.DataFrame(), {})
-            scores = pd.to_numeric(combined["Overall MOS"], errors="coerce")
-            scores = scores.where(scores.map(math.isfinite))
-            per_device = combined.assign(score=scores).groupby("Device Name")["score"].mean().dropna()
-            average = per_device.mean() if not per_device.empty else float("nan")
-            measured = combined.loc[combined["Data Status"] == "Statistics available", "Device Name"].nunique()
-            rating = self.report_mos_rating(average)
-            rating_color = {
-                "Excellent": "#1e7e34", "Good": "#28a745", "Fair": "#f1c40f",
-                "Poor": "#e67e22", "Bad": "#e74c3c", "N/A": "#6c757d",
-            }[rating]
-            self.report.build_info_card(title="Overall Test Verdict", items=[
-                {"label": "Total Clients Configured", "value": len(self.real_sta_hostname)},
-                {"label": "Clients with Statistics", "value": measured},
-                {"label": "Average Overall MOS", "value": f"{average:.2f} / 5" if math.isfinite(average) else "N/A"},
-                {"label": "Overall Rating", "value": "<span style='color:{}; font-weight:800;'>{}</span>".format(
-                    rating_color, rating)},
-            ])
-            self.add_key_findings_to_report(combined, report_frames, average)
-            seconds = int((self.duration or 0) * 60)
-            duration = f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
-            config = {}
-            if getattr(self, "dut_model", None):
-                config["DUT Model"] = self.dut_model
-            if getattr(self, "dut_firmware", None):
-                config["DUT Firmware"] = self.dut_firmware
-            config.update({
-                "Number of Clients": f"Total: {len(self.real_sta_hostname)}, Windows: {self.windows}, Linux: {self.linux}, macOS: {self.mac}, Android: {self.android}",
-                "Test Duration(hh:mm:ss)": duration if not self.do_bs else "Band-steering traversal",
-                "Call Type": " & ".join(label for enabled, label in [(self.audio, "Audio"), (self.video, "Video")] if enabled),
-                "Host Interface": f"{self.real_sta_hostname[0]} ({self.real_sta_list[0]})" if self.real_sta_list else "N/A",
-            })
-            self.generate_graphs_and_tables(report_frames)
-            if self.do_robo and self.do_webui:
-                self.add_live_view_images_to_report()
-            if self.do_bs:
-                self.add_bandsteering_report_section()
-            self.add_rssi_report()
-            self.add_wifi_analysis_to_report()
-            self.add_teams_ping_report()
+            self.add_report_sections()
             if self.device_issue_log:
                 issues_df = pd.DataFrame(self.device_issue_log)
                 issues_df.to_csv(os.path.join(self.report_path_date_time, "clients_issue.csv"), index=False)
-            self.report.build_info_card(title="Test Configuration",
-                                        items=[{"label": label, "value": value} for label, value in config.items()])
-            self.report.build_device_summary_card([
-                {"name": hostname, "platform": os_type}
-                for hostname, os_type in zip(self.real_sta_hostname, self.real_sta_os_types)
-            ])
             self.report.build_footer()
             self.report.write_html()
             self.report.write_pdf()
@@ -1888,6 +1857,88 @@ class TeamsAutomation(Realm):
                 self.move_csv_files()
                 self.move_log_folder()
                 self.move_mobile_log_folder()
+
+    def add_report_sections(self):
+        """
+        Add the Teams test sections to self.report: overview, verdict, findings, charts and tables, band steering,
+        RSSI, Wi-Fi analysis, ping, configuration and devices. generate_report() calls it between the banner and the
+        footer; a combined report can set self.report to its own report object and call it to add the same sections.
+        Sets self.verdict_summary (MOS, MOS as a percent, rating, clients).
+        """
+        if self.audio and self.video:
+            mos_scope = "audio, video and overall"
+        elif self.audio:
+            mos_scope = "audio and overall"
+        elif self.video:
+            mos_scope = "video and overall"
+        else:
+            mos_scope = "overall"
+        self.report.set_obj_html(_obj_title="Test Overview", _obj=(
+            "The objective is to conduct automated Microsoft Teams call tests across multiple laptops and "
+            "Android devices to gather statistics on audio and video performance. The test collects these "
+            "statistics, stores them in a CSV file and generates the graphs below. Call quality is summarised "
+            "as a Mean Opinion Score (MOS) on a 1–5 scale for {}.".format(mos_scope)))
+        self.report.build_objective()
+
+        report_frames = []
+        for item in self.avg_csv_files_list:
+            frame = pd.read_csv(item["file"])
+            report_frames.append((item, frame))
+        # Average each device's available run scores first, giving each device equal weight.
+        mos_frames = [self.report_mos_rows(frame, item) for item, frame in report_frames]
+        combined = pd.concat(mos_frames, ignore_index=True) if mos_frames else self.report_mos_rows(pd.DataFrame(), {})
+        scores = pd.to_numeric(combined["Overall MOS"], errors="coerce")
+        scores = scores.where(scores.map(math.isfinite))
+        per_device = combined.assign(score=scores).groupby("Device Name")["score"].mean().dropna()
+        average = per_device.mean() if not per_device.empty else float("nan")
+        measured = combined.loc[combined["Data Status"] == "Statistics available", "Device Name"].nunique()
+        rating = self.report_mos_rating(average)
+        rating_color = {
+            "Excellent": "#1e7e34", "Good": "#28a745", "Fair": "#f1c40f",
+            "Poor": "#e67e22", "Bad": "#e74c3c", "N/A": "#6c757d",
+        }[rating]
+        self.report.build_info_card(title="Overall Test Verdict", items=[
+            {"label": "Total Clients Configured", "value": len(self.real_sta_hostname)},
+            {"label": "Clients with Statistics", "value": measured},
+            {"label": "Average Overall MOS", "value": f"{average:.2f} / 5" if math.isfinite(average) else "N/A"},
+            {"label": "Overall Rating", "value": "<span style='color:{}; font-weight:800;'>{}</span>".format(
+                rating_color, rating)},
+        ])
+        # The verdict's numbers, for a combined report's summary (lf_multi_traffic.py Test Suite report). The Suite
+        # rates every test in percent, so the MOS (1-5) is also given as a percent of the best score (5).
+        self.verdict_summary = {
+            "mos": round(average, 2) if math.isfinite(average) else None,
+            "score": round(average / 5 * 100, 2) if math.isfinite(average) else None,
+            "rating": rating, "devices": len(self.real_sta_hostname), "with_data": measured,
+        }
+        self.add_key_findings_to_report(combined, report_frames, average)
+        seconds = int((self.duration or 0) * 60)
+        duration = f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+        config = {}
+        if getattr(self, "dut_model", None):
+            config["DUT Model"] = self.dut_model
+        if getattr(self, "dut_firmware", None):
+            config["DUT Firmware"] = self.dut_firmware
+        config.update({
+            "Number of Clients": f"Total: {len(self.real_sta_hostname)}, Windows: {self.windows}, Linux: {self.linux}, macOS: {self.mac}, Android: {self.android}",
+            "Test Duration(hh:mm:ss)": duration if not self.do_bs else "Band-steering traversal",
+            "Call Type": " & ".join(label for enabled, label in [(self.audio, "Audio"), (self.video, "Video")] if enabled),
+            "Host Interface": f"{self.real_sta_hostname[0]} ({self.real_sta_list[0]})" if self.real_sta_list else "N/A",
+        })
+        self.generate_graphs_and_tables(report_frames)
+        if self.do_robo and self.do_webui:
+            self.add_live_view_images_to_report()
+        if self.do_bs:
+            self.add_bandsteering_report_section()
+        self.add_rssi_report()
+        self.add_wifi_analysis_to_report()
+        self.add_teams_ping_report()
+        self.report.build_info_card(title="Test Configuration",
+                                    items=[{"label": label, "value": value} for label, value in config.items()])
+        self.report.build_device_summary_card([
+            {"name": hostname, "platform": os_type}
+            for hostname, os_type in zip(self.real_sta_hostname, self.real_sta_os_types)
+        ])
 
     def start_wifi_analysis(self, host, port=8080):
         """Start the shared live Wi-Fi event monitor for the Teams clients."""
@@ -2569,17 +2620,16 @@ class TeamsAutomation(Realm):
             else:
                 self.real_sta_list = real_sta_list.split(',')
 
-        # Abort if no stations
+        # Abort if no stations. An error, not exit(0): exit code 0 made a caller (lf_multi_traffic.py's Test Suite) count
+        # the test as passed; the caller's normal finish still runs, as it did on exit(0).
         if len(self.real_sta_list) == 0:
-            logger.error("There are no real devices in this testbed. Aborting test")
-            exit(0)
+            raise RuntimeError("There are no real devices in this testbed. Aborting test")
 
         self.realdevice.get_devices()
         self.real_sta_list = self.filter_ios_devices(self.real_sta_list)
 
         if len(self.real_sta_list) == 0:
-            logger.error("There are no real devices in this testbed. Aborting test")
-            exit(0)
+            raise RuntimeError("There are no real devices left to run the test (iOS devices are not supported). Aborting test")
 
         # Filter and store device data
         for sta_name in self.real_sta_list[:]:
@@ -2631,8 +2681,12 @@ class TeamsAutomation(Realm):
             self.credentials = list(reader)
 
     def move_csv_files(self):
+        """Move this test's CSVs into its report folder: each device's stats (<hostname>[_<point>[_<angle>]].csv) and
+        the average data (teams_call_avg_data*.csv). Only these: the folder can be shared with other tests (the
+        lf_multi_traffic.py Test Suite writes every test's files, and its overall_status.csv, into one folder)."""
+        own_prefixes = tuple(str(hostname) for hostname in self.real_sta_hostname if hostname) + ("teams_call_avg_data",)
         for file in os.listdir(self.path):
-            if file.endswith(".csv"):
+            if file.endswith(".csv") and file.startswith(own_prefixes):
                 src = os.path.join(self.path, file)
                 dest = os.path.join(self.report_path_date_time, file)
                 shutil.move(src, dest)
@@ -2719,6 +2773,19 @@ class TeamsAutomation(Realm):
                     error,
                     exc_info=True,
                 )
+
+    def __getstate__(self):
+        """lf_multi_traffic.py copies this object to its main process (multiprocessing pickles it) for the Test Suite
+        report. Attributes that can't be pickled (the Flask app, live monitoring objects with threads) become None.
+        Collected results (CSV paths, MOS data, report paths) are kept."""
+        state = {}
+        for key, value in self.__dict__.items():
+            try:
+                pickle.dumps(value)
+                state[key] = value
+            except Exception:
+                state[key] = None
+        return state
 
     def shutdown(self):
         """
@@ -2807,15 +2874,15 @@ class TeamsAutomation(Realm):
             """
             Endpoint to stop the Zoom test and trigger a graceful application shutdown.
             """
+            # Only request the stop: the running wait / monitoring loop ends, and the caller's normal finish
+            # (average data, report, cleanup) runs, as for /stop_yt. The process is not ended here, so a caller
+            # such as lf_multi_traffic.py's Test Suite keeps the results.
+            if self.stop_requested:
+                return jsonify({"message": "Teams test stop is already in progress"}), 200
             logging.info("Stopping the test through web UI")
+            self.stop_requested = True
             self.stop_signal = True
-            # Respond to the client
-            response = jsonify({"message": "Stopping Teams Test"})
-            response.status_code = 200
-            # Trigger shutdown in a separate thread to avoid blocking
-            shutdown_thread = threading.Thread(target=self.shutdown)
-            shutdown_thread.start()
-            return response
+            return jsonify({"message": "Stopping Teams Test"}), 200
 
         @self.app.route("/upload_stats", methods=["POST", "GET"])
         def upload_stats():

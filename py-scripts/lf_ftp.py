@@ -300,6 +300,7 @@ class FtpTest(LFCliBase):
         self.failed_cx = []
         self.tracking_map = {}
         self.device_issue_log = []
+        self.verdict_summary = None  # set by generate_report: overall score (percent), rating, devices
         self.actual_monitoring_duration_seconds = 0
         self.missing_cx_logged = set()
         self.missing_device_logged = set()
@@ -3091,9 +3092,16 @@ class FtpTest(LFCliBase):
         except Exception as e:
             logger.warning("Key findings could not be added to the report: %s", e)
 
+    def add_report_sections(self, report, params):
+        """Adds the FTP results to an existing report (e.g. the TDRA Suite's) without writing it.
+        params are the generate_report arguments the caller stored after the run."""
+        self.generate_report(**params, into_report=report)
+
     def generate_report(self, ftp_data, date, input_setup_info, test_rig, test_tag, dut_hw_version,
                         dut_sw_version, dut_model_num, dut_serial_num, test_id, bands,
-                        csv_outfile, local_lf_report_dir, _results_dir_name='ftp_test', report_path='', config_devices="", iot_summary=None):
+                        csv_outfile, local_lf_report_dir, _results_dir_name='ftp_test', report_path='', config_devices="", iot_summary=None, into_report=None):
+        # into_report: an existing report (e.g. the TDRA Suite's) to add the FTP sections to; then no report of
+        # its own is created, no CSVs are moved, and nothing is written (the caller finishes and writes it)
         no_of_stations = ""
         duration = ""
         x_fig_size = 18
@@ -3152,7 +3160,9 @@ class FtpTest(LFCliBase):
         else:
             if self.clients_type == "Virtual":
                 client_list = self.station_list
-        if self.dowebgui == "True" and report_path == '':
+        if into_report is not None:
+            self.report = into_report
+        elif self.dowebgui == "True" and report_path == '':
             self.report = lf_report(_results_dir_name="ftp_test", _output_html="ftp_test.html",
                                     _output_pdf="ftp_test.pdf", _path=self.result_dir)
         else:
@@ -3161,7 +3171,7 @@ class FtpTest(LFCliBase):
 
         # To move ftp_datavalues.csv in report folder
         report_path_date_time = self.report.path_date_time
-        if self.clients_type == "Real":
+        if self.clients_type == "Real" and into_report is None:
             shutil.move('ftp_datavalues.csv', report_path_date_time)
             try:
                 shutil.move('all_l4_data.csv', report_path_date_time)
@@ -3169,7 +3179,9 @@ class FtpTest(LFCliBase):
                 logger.error("failed to create all layer 4 csv")
             for csv_name in self.individual_device_csv_names:
                 shutil.move(f"{csv_name}.csv", report_path_date_time)
-        if self.clients_type == "Real":
+        if into_report is not None:
+            pass  # the given report already has its own title and banner
+        elif self.clients_type == "Real":
             if iot_summary:
                 self.report.set_title("LANforge Interop<br>FTP Test Including IoT Devices<br>"
                                       "<span style='font-size:0.45em; font-weight:400;'>(Real Client Performance Validation)</span>")
@@ -3178,8 +3190,9 @@ class FtpTest(LFCliBase):
                                       "<span style='font-size:0.45em; font-weight:400;'>(Real Client Performance Validation)</span>")
         else:
             self.report.set_title("FTP Test Including IoT Devices" if iot_summary else "FTP Test")
-        self.report.date = date
-        self.report.build_banner()
+        if into_report is None:
+            self.report.date = date
+            self.report.build_banner()
 
         if self.clients_type == "Virtual":
             no_of_stations = str(len(self.station_list))
@@ -3288,13 +3301,15 @@ class FtpTest(LFCliBase):
                 for coord, robot_info in self.robot_data.items():
                     self.build_graphs_and_table(coord, None, robot_info, client_list)
             # Finalizing the report after robot test graphs and tables
-            if self.device_issue_log:
+            if self.device_issue_log and into_report is None:  # Suite: kept in the test's own report folder (FTP and HTTP would overwrite each other's)
                 issues_df = pd.DataFrame(self.device_issue_log)
                 issues_df.to_csv(os.path.join(report_path_date_time, "clients_issue.csv"), index=False)
             self.add_wifi_analysis_to_report(self.report)
             if self.background_ping:
                 self.background_ping.add_background_ping_to_report(self.report)
             self.build_test_configuration_card(test_setup_info, duration, no_of_stations, total_devices, all_devices_names, device_type)
+            if into_report is not None:
+                return
             self.report.build_footer()
             html_file = self.report.write_html()
             logger.info(f"Returned file {html_file}")
@@ -3328,6 +3343,9 @@ class FtpTest(LFCliBase):
             overall_rating_label, overall_rating_color = self.classify_score_rating(avg_score_pct)
             if zero_dl_count > 0 and overall_rating_label == "Excellent":
                 overall_rating_label, overall_rating_color = "Good", "#28a745"
+            # the overall result in one place, for callers such as the TDRA Suite (score in percent)
+            self.verdict_summary = {"score": avg_score_pct if final_pcts else None, "rating": overall_rating_label,
+                                    "devices": len(client_list), "zero_downloads": zero_dl_count}
 
             # Hide global table search bar in FTP report (and keep the wide tables inside the page when printing)
             self.report.set_custom_html('<style>.table-search-bar { display: none !important; }'
@@ -3591,9 +3609,11 @@ class FtpTest(LFCliBase):
             # --- Page 4: Test Configuration ---
             self.build_test_configuration_card(test_setup_info, duration, no_of_stations, total_devices, all_devices_names, device_type)
 
-            if self.device_issue_log:
+            if self.device_issue_log and into_report is None:  # Suite: kept in the test's own report folder (FTP and HTTP would overwrite each other's)
                 issues_df = pd.DataFrame(self.device_issue_log)
                 issues_df.to_csv(os.path.join(report_path_date_time, "clients_issue.csv"), index=False)
+            if into_report is not None:
+                return
             self.report.build_footer()
             html_file = self.report.write_html()
             logger.info("returned file {}".format(html_file))
@@ -3774,9 +3794,11 @@ class FtpTest(LFCliBase):
             title="Test Configuration",
             items=[{"label": label, "value": str(value)} for label, value in test_setup_info.items()]
         )
-        if self.device_issue_log:
+        if self.device_issue_log and into_report is None:  # Suite: kept in the test's own report folder (FTP and HTTP would overwrite each other's)
             issues_df = pd.DataFrame(self.device_issue_log)
             issues_df.to_csv(os.path.join(report_path_date_time, "clients_issue.csv"), index=False)
+        if into_report is not None:
+            return
         self.report.build_footer()
         html_file = self.report.write_html()
         logger.info("returned file {}".format(html_file))

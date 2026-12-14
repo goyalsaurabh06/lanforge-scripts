@@ -321,6 +321,7 @@ class HttpDownload(Realm):
         self.missing_device_logged = set()
         self.cx_status_log = {}
         self.device_issue_log = []
+        self.verdict_summary = None  # set by generate_report: overall score (percent), rating, devices
         self.monitor_start_time = None
         self.actual_monitor_duration = 0
         self.all_devices_stopped = False
@@ -2105,12 +2106,21 @@ class HttpDownload(Realm):
         report.set_graph_image(graph.build_bar_graph_horizontal())
         report.build_graph()
 
+    def add_report_sections(self, report, params):
+        """Adds the HTTP results to an existing report (e.g. the TDRA Suite's) without writing it.
+        params are the generate_report arguments the caller stored after the run."""
+        self.generate_report(**params, into_report=report)
+
     def generate_report(self, date, num_stations, duration, test_setup_info, dataset, lis, bands, threshold_2g,
                         threshold_5g, threshold_both, dataset2, dataset1,  # summary_table_value,
                         result_data, test_rig, rx_rate,
                         test_tag, dut_hw_version, dut_sw_version, dut_model_num, dut_serial_num, test_id,
-                        test_input_infor, csv_outfile, _results_dir_name='webpage_test', report_path='', iot_summary=None):
-        if self.dowebgui == "True" and report_path == '':
+                        test_input_infor, csv_outfile, _results_dir_name='webpage_test', report_path='', iot_summary=None, into_report=None):
+        # into_report: an existing report (e.g. the TDRA Suite's) to add the HTTP sections to; then no report of
+        # its own is created, no CSVs are moved, and nothing is written (the caller finishes and writes it)
+        if into_report is not None:
+            report = into_report
+        elif self.dowebgui == "True" and report_path == '':
             report = lf_report(_results_dir_name="webpage_test", _output_html="Webpage.html",
                                _output_pdf="Webpage.pdf", _path=self.result_dir)
         else:
@@ -2120,7 +2130,7 @@ class HttpDownload(Realm):
         # To store http_datavalues.csv in report folder
         report_path_date_time = report.path_date_time
         # It ensures no blocker for virtual clients
-        if self.client_type == 'Real':
+        if self.client_type == 'Real' and into_report is None:
             shutil.move('http_datavalues.csv', report_path_date_time)
             try:
                 shutil.move('all_l4_data.csv', report_path_date_time)
@@ -2131,14 +2141,17 @@ class HttpDownload(Realm):
                 shutil.move(f"{csv_name}.csv", report_path_date_time)
         if bands == "Both":
             num_stations = num_stations * 2
-        if self.client_type == "Real":
+        if into_report is not None:
+            pass  # the given report already has its own title and banner
+        elif self.client_type == "Real":
             report.set_title("LANforge Interop<br>HTTP Test{iot}<br>"
                              "<span style='font-size:0.45em; font-weight:400;'>(Real Client Performance Validation)</span>".format(
                                  iot=" Including IoT Devices" if iot_summary else ""))
         else:
             report.set_title("HTTP TEST Including IoT Devices" if iot_summary else "HTTP DOWNLOAD TEST")
-        report.date = date
-        report.build_banner()
+        if into_report is None:
+            report.date = date
+            report.build_banner()
         if self.robot_test:
             # If robot test, add robot specific info to test setup
             test_setup_info["Robot IP"] = self.robot_ip
@@ -2214,9 +2227,11 @@ class HttpDownload(Realm):
             if self.background_ping:
                 # Add background ping timeline and stats using shared method from lf_interop_ping.py
                 self.background_ping.add_background_ping_to_report(report)
-            if self.device_issue_log:
+            if self.device_issue_log and into_report is None:  # Suite: kept in the test's own report folder (FTP and HTTP would overwrite each other's)
                 issues_df = pd.DataFrame(self.device_issue_log)
                 issues_df.to_csv(os.path.join(report_path_date_time, "clients_issue.csv"), index=False)
+            if into_report is not None:
+                return
             report.build_footer()
             html_file = report.write_html()
             report.write_pdf(_orientation="Landscape")
@@ -2225,25 +2240,26 @@ class HttpDownload(Realm):
         if self.client_type == "Real":
             # Keep channel/mode/ssid/mac index-aligned with self.devices
             self.get_device_port_details()
-            kpi_csv = lf_kpi_csv.lf_kpi_csv(
-                _kpi_path=report.path_date_time,
-                _kpi_test_rig=test_rig,
-                _kpi_test_tag=test_tag,
-                _kpi_dut_hw_version=dut_hw_version,
-                _kpi_dut_sw_version=dut_sw_version,
-                _kpi_dut_model_num=dut_model_num,
-                _kpi_dut_serial_num=dut_serial_num,
-                _kpi_test_id=test_id)
-            kpi_csv.kpi_dict['Units'] = "Mbps"
-            kpi_scores = {stat: [str(round(value / 1000, 1)) for band_data in result_data.values() for value in band_data[stat]]
-                          for stat in ("min", "max", "avg")}
-            for index, band in enumerate(bands):
-                kpi_csv.kpi_csv_get_dict_update_time()
-                kpi_csv.kpi_dict['Graph-Group'] = "Webpage Download {band}".format(band=band)
-                for stat, label in (("min", "Minimum"), ("max", "Maximum"), ("avg", "Average")):
-                    kpi_csv.kpi_dict['short-description'] = "Webpage download {band} {label}".format(band=band, label=label)
-                    kpi_csv.kpi_dict['numeric-score'] = kpi_scores[stat][index]
-                    kpi_csv.kpi_csv_write_dict(kpi_csv.kpi_dict)
+            if into_report is None:  # Suite: kpi.csv stays in HTTP's own report folder
+                kpi_csv = lf_kpi_csv.lf_kpi_csv(
+                    _kpi_path=report.path_date_time,
+                    _kpi_test_rig=test_rig,
+                    _kpi_test_tag=test_tag,
+                    _kpi_dut_hw_version=dut_hw_version,
+                    _kpi_dut_sw_version=dut_sw_version,
+                    _kpi_dut_model_num=dut_model_num,
+                    _kpi_dut_serial_num=dut_serial_num,
+                    _kpi_test_id=test_id)
+                kpi_csv.kpi_dict['Units'] = "Mbps"
+                kpi_scores = {stat: [str(round(value / 1000, 1)) for band_data in result_data.values() for value in band_data[stat]]
+                              for stat in ("min", "max", "avg")}
+                for index, band in enumerate(bands):
+                    kpi_csv.kpi_csv_get_dict_update_time()
+                    kpi_csv.kpi_dict['Graph-Group'] = "Webpage Download {band}".format(band=band)
+                    for stat, label in (("min", "Minimum"), ("max", "Maximum"), ("avg", "Average")):
+                        kpi_csv.kpi_dict['short-description'] = "Webpage download {band} {label}".format(band=band, label=label)
+                        kpi_csv.kpi_dict['numeric-score'] = kpi_scores[stat][index]
+                        kpi_csv.kpi_csv_write_dict(kpi_csv.kpi_dict)
 
             # the device entry looks like '1.5 Win DESKTOP-JQD13SJ'
             os_labels = {"android": "Android", "Win": "Windows", "Lin": "Linux", "Mac": "Mac"}
@@ -2278,6 +2294,9 @@ class HttpDownload(Realm):
             efficiency_pct = int(round(sum(final_pcts) / len(final_pcts))) if final_pcts else 0
             overall_rating, overall_color = self._classify_score_rating(efficiency_pct)
             zero_download_count = downloads.count(0)
+            # the overall result in one place, for callers such as the TDRA Suite (score in percent)
+            self.verdict_summary = {"score": efficiency_pct if final_pcts else None, "rating": overall_rating,
+                                    "devices": len(downloads), "zero_downloads": zero_download_count}
             rating_colors = {label: color for _, label, color in self.SCORE_RATING_BANDS}
 
             # Hide global table search bar in the report
@@ -2590,9 +2609,11 @@ class HttpDownload(Realm):
             # Device summary card (device type breakdown plus per device table), same as the other modern reports
             report.build_device_summary_card(
                 [{"name": name, "platform": platform} for name, platform in zip(client_names, device_types)])
-            if self.device_issue_log:
+            if self.device_issue_log and into_report is None:  # Suite: kept in the test's own report folder (FTP and HTTP would overwrite each other's)
                 issues_df = pd.DataFrame(self.device_issue_log)
                 issues_df.to_csv(os.path.join(report_path_date_time, "clients_issue.csv"), index=False)
+            if into_report is not None:
+                return
             report.build_footer()
             html_file = report.write_html()
             print("returned file {}".format(html_file))
@@ -2841,9 +2862,11 @@ class HttpDownload(Realm):
             df.insert(0, "S.No", range(1, len(df) + 1))
             report.set_table_dataframe(df)
             report.build_table()
-        if self.device_issue_log:
+        if self.device_issue_log and into_report is None:  # Suite: kept in the test's own report folder (FTP and HTTP would overwrite each other's)
             issues_df = pd.DataFrame(self.device_issue_log)
             issues_df.to_csv(os.path.join(report_path_date_time, "clients_issue.csv"), index=False)
+        if into_report is not None:
+            return
         report.build_footer()
         html_file = report.write_html()
         print("returned file {}".format(html_file))
