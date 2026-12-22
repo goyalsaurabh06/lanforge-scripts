@@ -76,7 +76,8 @@ Each CLI runs one at a time and its test duration is limited to 1-3 minutes.
 Skipped unless asked for: real application tests, --dowebgui examples (--include-webui) and
 --config examples (--include-config).
 The testbed is locked while a run uses it; Ctrl-C or Ctrl-Z stops the run, the test and frees the testbed.
-The report is written to reports/<Jira ID or branch>-<time>/report.md with result.json and the logs/.
+The report is written to reports/<Jira ID or branch>-<time>/report.md with result.json and the logs/,
+and an HTML and PDF report (lf_report_v2 style) to its <date>_cli_validation/ folder.
 Exit code: 0 PASS / CLI_PASS / MANUAL_PASS (unless --strict), 1 FAIL, 2 INCONCLUSIVE, 3 REVIEW_ONLY.
 Jira text without a token: --jira-clipboard | --jira-file F | --expected "text" | stdin.
 Optional Jira API: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.
@@ -1000,6 +1001,89 @@ def cli_gate(static, runs):
 
 
 # ------------------------------------------------------------------ main
+def html_report(res, a, outdir):
+    """Write the HTML and PDF report with lf_report_v2, in the same style as the other scripts; return the HTML path."""
+    import html
+    sys.path[:0] = [os.path.join(a.repo, "py-scripts"), a.repo]
+    try:
+        import pandas as pd
+        from report_v2.lf_report_v2 import lf_report
+        from report_v2.lf_graph_v2 import lf_pie_graph
+    except ImportError as e:
+        print(f"HTML/PDF report not written: {e} (report.md is still written)")
+        return None
+    rs = res.get("results") or []
+    states = ("PASS", "FAIL", "WARN", "SKIP", "NOT RUN")
+    counts = {st: sum(x["status"] == st for x in rs) for st in states}
+    report = lf_report(_path=outdir, _results_dir_name="cli_validation", _output_html="cli_validation.html",
+                       _output_pdf="cli_validation.pdf", _title=f"CLI Validation: {res['branch']}")
+    report.build_banner()
+    report.set_obj_html("Objective", "Runs the VERIFIED CLIs from the new commits on the branch and the example CLIs "
+                        "of the chosen scripts, one at a time, and reports each one as PASS, FAIL, WARN or SKIP "
+                        "with the reason.")
+    report.build_objective()
+    report.build_info_card("Test Configuration", [
+        {"label": "Branch", "value": res["branch"]},
+        {"label": "Compared with", "value": res["base"]},
+        {"label": "Testbed (--mgr)", "value": a.mgr or ", ".join(a.allowed_mgr or [])},
+        {"label": "Robot IP", "value": a.robot_ip},
+        {"label": "Device list", "value": a.device_list},
+        {"label": "CLIs", "value": (f"{len(rs)} ({sum(x['source'] == 'verified' for x in rs)} verified, "
+                                    f"{sum(x['source'] != 'verified' for x in rs)} examples)")},
+        {"label": "Run time", "value": f"{round(sum(x['secs'] or 0 for x in rs) / 60)} min"},
+        {"label": "Overall", "value": res["overall"]}])
+    report.build_info_card("Overall Test Verdict", [
+        {"label": st.title(), "value": str(counts[st])} for st in states if counts[st]])
+    shown = [st for st in states if counts[st]]
+    if shown:
+        report.set_obj_html("Results", "How many CLIs passed, failed, gave a warning or were skipped.")
+        report.build_objective()
+        palette = {"PASS": "#2e9e44", "FAIL": "#d93025", "WARN": "#f2a600", "SKIP": "#9aa0a6", "NOT RUN": "#5f6368"}
+        pie = lf_pie_graph(_data_set=[counts[st] for st in shown], _label=[st.title() for st in shown],
+                           _graph_image_name="cli_results", _colors=[palette[st] for st in shown],
+                           _center_label=f"{len(rs)} CLIs")
+        report.set_graph_image(pie.build_pie_graph())
+        report.build_graph()
+    findings = [{"type": "critical", "text": html.escape(f"CLI #{x['id']} failed: {x['reason'] or 'see its log'}")}
+                for x in rs if x["status"] == "FAIL"]
+    findings += [{"type": "warning", "text": html.escape(f"CLI #{x['id']} warning: {x['reason'] or 'see its log'}")}
+                 for x in rs if x["status"] == "WARN"]
+    findings += [{"type": "neutral", "text": html.escape(f"CLI #{x['id']} skipped: {x['reason']}")}
+                 for x in rs if x["status"] in ("SKIP", "NOT RUN")]
+    if counts["PASS"]:
+        passed = ", ".join(f"#{x['id']}" for x in rs if x["status"] == "PASS")
+        findings.insert(0, {"type": "positive", "text": f"Passed: {passed}"})
+    report.build_findings_card("Key Findings", findings)
+    for source, title in (("verified", "Verified CLIs"), ("example", "Example CLIs")):
+        for kind in ("robot", "standalone"):
+            group = [x for x in rs if (x["source"] == "verified") == (source == "verified") and x["kind"] == kind]
+            if not group:
+                continue
+            report.set_table_title(f"{title}: {kind}")
+            report.build_table_title()
+            report.set_table_dataframe(pd.DataFrame([{
+                "CLI": f"#{x['id']}", "Result": x["status"], "Clients": x["clients"], "From": x["where"],
+                "Time (s)": "" if x["secs"] is None else round(x["secs"]), "Reason": x["reason"] or "",
+                "Log": os.path.relpath(x["log"], outdir) if x["log"] else ""} for x in group]))
+            report.build_table()
+    if rs:
+        report.set_custom_html('<div style="page-break-before: always;"></div>')
+        report.build_custom()
+        report.set_table_title("Commands as they were run")
+        report.build_table_title()
+        report.set_table_dataframe(pd.DataFrame([{
+            "CLI": f"#{x['id']}", "Command": x["cli"], "Changed by lf_cli_validate.py": "; ".join(x["changes"]) or "-"}
+            for x in rs]))
+        report.build_table()
+    report.build_footer()
+    path = report.write_html()
+    try:
+        report.write_pdf(_page_size="A4", _orientation="Landscape")
+    except Exception as e:
+        print(f"PDF report not written: {e}")
+    return path
+
+
 def main():
     """Parse the options, collect and check the CLIs, run them if asked and write the report."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1311,12 +1395,13 @@ def main():
         f.write(md_report(res))
     with open(os.path.join(outdir, "result.json"), "w", encoding="utf-8") as f:
         json.dump(res, f, indent=2, default=str)
+    html_path = html_report(res, a, outdir)
     print(f"\nRESULTS: {sum(x['status'] == 'PASS' for x in results)} passed, "
           f"{sum(x['status'] == 'FAIL' for x in results)} failed, {sum(x['status'] == 'WARN' for x in results)} warning, "
           f"{sum(x['status'] == 'SKIP' for x in results)} skipped")
     for x in results:
         print(f"  #{x['id']:<3} {x['status']:<7} {x['source']}/{x['kind']}/{x['clients']:<8} {x['reason'] or ''}"[:200])
-    print(f"\nOVERALL: {overall}\nReport: {report}")
+    print(f"\nOVERALL: {overall}\nReport: {report}" + (f"\nHTML report: {html_path}" if html_path else ""))
 
     if a.post:
         post_comment(a, branch, pr, report)
