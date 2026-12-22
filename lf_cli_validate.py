@@ -66,6 +66,10 @@ EXAMPLE-14:
 Command Line Interface to validate a pull request by number and post the report as a PR comment (asks first)
 python3 lf_cli_validate.py --pr 321 --jira-clipboard --run --post --mgr 192.168.207.75
 
+EXAMPLE-15:
+Command Line Interface to build report.html of a past run from its result.json, without running anything
+python3 lf_cli_validate.py --report-from reports/pr_validate-20261222-051652
+
 NOTES:
 Run it from the root of the lanforge-scripts checkout, on a machine that reaches the testbed.
 --mgr, --robot-ip and --device-list replace the testbed IP, robot IP and device list written in every CLI;
@@ -75,9 +79,10 @@ Before running it asks once for the real-client and once for the virtual-client 
 Each CLI runs one at a time and its test duration is limited to 1-3 minutes.
 Skipped unless asked for: real application tests, --dowebgui examples (--include-webui) and
 --config examples (--include-config).
-The testbed is locked while a run uses it; Ctrl-C or Ctrl-Z stops the run, the test and frees the testbed.
+The testbed is locked while a run uses it. Ctrl-C or Ctrl-Z stops the test that is running (it gets 15 s to clean up),
+skips the CLIs not reached yet, frees the testbed and still writes report.md and report.html for what finished.
 The report is written to reports/<Jira ID or branch>-<time>/report.md with result.json and the logs/,
-and an HTML and PDF report (lf_report_v2 style) to its <date>_cli_validation/ folder.
+and report.html: one page with the verdict, failures by reason and every CLI with links to its log.
 Exit code: 0 PASS / CLI_PASS / MANUAL_PASS (unless --strict), 1 FAIL, 2 INCONCLUSIVE, 3 REVIEW_ONLY.
 Jira text without a token: --jira-clipboard | --jira-file F | --expected "text" | stdin.
 Optional Jira API: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.
@@ -686,6 +691,7 @@ def run_live(toks, cwd, timeout):
         proc.kill()
     timer = threading.Timer(timeout, stop)
     timer.start()
+    stopped = False
     try:
         while True:
             data = proc.stdout.read1(4096)
@@ -696,12 +702,23 @@ def run_live(toks, cwd, timeout):
             if not data:
                 break
         proc.wait()
+    except KeyboardInterrupt:
+        stopped = True
+        print("\n  Stopping this test: giving it up to 15 s to clean up (Ctrl-C again to stop it now)...")
+        try:
+            if hasattr(signal, "SIGCONT"):
+                proc.send_signal(signal.SIGCONT)
+            proc.send_signal(signal.SIGINT)
+            rest, _ = proc.communicate(timeout=15)
+            chunks.append(decoder.decode(rest or b"", final=True))
+        except (KeyboardInterrupt, subprocess.TimeoutExpired, OSError, ValueError):
+            proc.kill()
     finally:
         timer.cancel()
         if proc.poll() is None:
             proc.kill()
         proc.stdout.close()
-    return ("TIMEOUT" if expired.is_set() else proc.returncode), "".join(chunks)
+    return ("STOPPED" if stopped else "TIMEOUT" if expired.is_set() else proc.returncode), "".join(chunks)
 
 
 def run_one(parsed, cwd, logfile, timeout):
@@ -726,7 +743,9 @@ def run_one(parsed, cwd, logfile, timeout):
             if re.search(r"Error|ERROR|CRITICAL|not found|no devices|Can't run|Traceback", ln)
             and "zero test results" not in ln and "Traceback (most recent call last)" not in ln]
     return {"status": "ran", "rc": rc, "signals": scan_signals(text), "tail": text[-MAX_TAIL:],
-            "log": os.path.basename(logfile), "secs": round(time.time() - t0, 1), "reason": errs[-1][:200] if errs else ""}
+            "log": os.path.basename(logfile), "secs": round(time.time() - t0, 1),
+            "reason": ("stopped with Ctrl-C while it was running; its log has the output up to then" if rc == "STOPPED"
+                       else errs[-1][:200] if errs else "")}
 
 
 def harvest(wt, dest):
@@ -769,6 +788,11 @@ def execute(a, repo, ref, base, cli_items, outdir):
         wt_branch = stack.enter_context(worktree(repo, ref))
         wt_base = stack.enter_context(worktree(repo, base)) if a.baseline else None
         for it in runnable:
+            if any((r["branch"] or {}).get("rc") == "STOPPED" or r["skipped"] == "stopped with Ctrl-C" for r in runs):
+                runs.append({"id": it["id"], "kind": it["kind"], "clients": it["clients"], "source": it["source"],
+                             "cli": it["run_cli"], "branch": None, "baseline": None,
+                             "skipped": "not run: the validation was stopped before this CLI"})
+                continue
             p, i = it["parsed"], it["id"]
             rec = {"id": i, "kind": it["kind"], "clients": it["clients"], "source": it["source"], "cli": it["run_cli"], "branch": None, "baseline": None, "skipped": None}
             if p.get("blocked"):
@@ -785,7 +809,11 @@ def execute(a, repo, ref, base, cli_items, outdir):
                         ok = input("Run this on the testbed? [y/N] ").strip().lower() == "y"
                     except EOFError:
                         ok = False
-                if not ok:
+                    except KeyboardInterrupt:
+                        ok, rec["skipped"] = False, "stopped with Ctrl-C"
+                if rec["skipped"]:
+                    pass
+                elif not ok:
                     rec["skipped"] = "declined"
                 else:
                     rec["branch"] = run_one(p, wt_branch, os.path.join(logdir, f"cli{i}.branch.log"), a.timeout)
@@ -794,6 +822,8 @@ def execute(a, repo, ref, base, cli_items, outdir):
                         rec["baseline"] = run_one(p, wt_base, os.path.join(logdir, f"cli{i}.baseline.log"), a.timeout)
                         print(f"  base  : {rec['baseline']['status']} rc={rec['baseline']['rc']} {rec['baseline']['signals']}")
             runs.append(rec)
+            if (rec["branch"] or {}).get("rc") == "STOPPED" or rec["skipped"] == "stopped with Ctrl-C":
+                print(f"\nValidation stopped after CLI #{i}: writing the report for the CLIs that finished...")
         n = harvest(wt_branch, artdir)
         if n:
             print(f"\nCopied {n} generated file(s) to {artdir}")
@@ -822,6 +852,8 @@ def run_level(r):
     if r["skipped"] or not r["branch"]:
         return "WARN"
     b = r["branch"]
+    if b["rc"] == "STOPPED":
+        return "WARN"
     if b["status"] != "ran":
         return "FAIL"
     if b["rc"] != 0 or any(x.startswith(("Traceback", "Exception", "Connection problem")) for x in b["signals"]):
@@ -1002,85 +1034,217 @@ def cli_gate(static, runs):
 
 # ------------------------------------------------------------------ main
 def html_report(res, a, outdir):
-    """Write the HTML and PDF report with lf_report_v2, in the same style as the other scripts; return the HTML path."""
+    """Write report.html: a single self-contained page with the verdict, failures by reason and every CLI with log links."""
     import html
-    sys.path[:0] = [os.path.join(a.repo, "py-scripts"), a.repo]
-    try:
-        import pandas as pd
-        from report_v2.lf_report_v2 import lf_report
-        from report_v2.lf_graph_v2 import lf_pie_graph
-    except ImportError as e:
-        print(f"HTML/PDF report not written: {e} (report.md is still written)")
-        return None
+    esc = html.escape
     rs = res.get("results") or []
-    states = ("PASS", "FAIL", "WARN", "SKIP", "NOT RUN")
+    states = ("FAIL", "WARN", "PASS", "SKIP", "NOT RUN")
+    label = {"PASS": "Passed", "FAIL": "Failed", "WARN": "Warning", "SKIP": "Skipped", "NOT RUN": "Not run"}
     counts = {st: sum(x["status"] == st for x in rs) for st in states}
-    report = lf_report(_path=outdir, _results_dir_name="cli_validation", _output_html="cli_validation.html",
-                       _output_pdf="cli_validation.pdf", _title=f"CLI Validation: {res['branch']}")
-    report.build_banner()
-    report.set_obj_html("Objective", "Runs the VERIFIED CLIs from the new commits on the branch and the example CLIs "
-                        "of the chosen scripts, one at a time, and reports each one as PASS, FAIL, WARN or SKIP "
-                        "with the reason.")
-    report.build_objective()
-    report.build_info_card("Test Configuration", [
-        {"label": "Branch", "value": res["branch"]},
-        {"label": "Compared with", "value": res["base"]},
-        {"label": "Testbed (--mgr)", "value": a.mgr or ", ".join(a.allowed_mgr or [])},
-        {"label": "Robot IP", "value": a.robot_ip},
-        {"label": "Device list", "value": a.device_list},
-        {"label": "CLIs", "value": (f"{len(rs)} ({sum(x['source'] == 'verified' for x in rs)} verified, "
-                                    f"{sum(x['source'] != 'verified' for x in rs)} examples)")},
-        {"label": "Run time", "value": f"{round(sum(x['secs'] or 0 for x in rs) / 60)} min"},
-        {"label": "Overall", "value": res["overall"]}])
-    report.build_info_card("Overall Test Verdict", [
-        {"label": st.title(), "value": str(counts[st])} for st in states if counts[st]])
-    shown = [st for st in states if counts[st]]
-    if shown:
-        report.set_obj_html("Results", "How many CLIs passed, failed, gave a warning or were skipped.")
-        report.build_objective()
-        palette = {"PASS": "#2e9e44", "FAIL": "#d93025", "WARN": "#f2a600", "SKIP": "#9aa0a6", "NOT RUN": "#5f6368"}
-        pie = lf_pie_graph(_data_set=[counts[st] for st in shown], _label=[st.title() for st in shown],
-                           _graph_image_name="cli_results", _colors=[palette[st] for st in shown],
-                           _center_label=f"{len(rs)} CLIs")
-        report.set_graph_image(pie.build_pie_graph())
-        report.build_graph()
-    findings = [{"type": "critical", "text": html.escape(f"CLI #{x['id']} failed: {x['reason'] or 'see its log'}")}
-                for x in rs if x["status"] == "FAIL"]
-    findings += [{"type": "warning", "text": html.escape(f"CLI #{x['id']} warning: {x['reason'] or 'see its log'}")}
-                 for x in rs if x["status"] == "WARN"]
-    findings += [{"type": "neutral", "text": html.escape(f"CLI #{x['id']} skipped: {x['reason']}")}
-                 for x in rs if x["status"] in ("SKIP", "NOT RUN")]
-    if counts["PASS"]:
-        passed = ", ".join(f"#{x['id']}" for x in rs if x["status"] == "PASS")
-        findings.insert(0, {"type": "positive", "text": f"Passed: {passed}"})
-    report.build_findings_card("Key Findings", findings)
-    for source, title in (("verified", "Verified CLIs"), ("example", "Example CLIs")):
-        for kind in ("robot", "standalone"):
-            group = [x for x in rs if (x["source"] == "verified") == (source == "verified") and x["kind"] == kind]
-            if not group:
-                continue
-            report.set_table_title(f"{title}: {kind}")
-            report.build_table_title()
-            report.set_table_dataframe(pd.DataFrame([{
-                "CLI": f"#{x['id']}", "Result": x["status"], "Clients": x["clients"], "From": x["where"],
-                "Time (s)": "" if x["secs"] is None else round(x["secs"]), "Reason": x["reason"] or "",
-                "Log": os.path.relpath(x["log"], outdir) if x["log"] else ""} for x in group]))
-            report.build_table()
-    if rs:
-        report.set_custom_html('<div style="page-break-before: always;"></div>')
-        report.build_custom()
-        report.set_table_title("Commands as they were run")
-        report.build_table_title()
-        report.set_table_dataframe(pd.DataFrame([{
-            "CLI": f"#{x['id']}", "Command": x["cli"], "Changed by lf_cli_validate.py": "; ".join(x["changes"]) or "-"}
-            for x in rs]))
-        report.build_table()
-    report.build_footer()
-    path = report.write_html()
-    try:
-        report.write_pdf(_page_size="A4", _orientation="Landscape")
-    except Exception as e:
-        print(f"PDF report not written: {e}")
+    total_secs = sum(x["secs"] or 0 for x in rs)
+    stamp = re.search(r"(\d{8})-(\d{6})$", os.path.basename(os.path.normpath(outdir)))
+    when = (datetime.datetime.strptime("".join(stamp.groups()), "%Y%m%d%H%M%S").strftime("%d %b %Y, %H:%M")
+            if stamp else datetime.datetime.now().strftime("%d %b %Y, %H:%M"))
+    testbed = a.mgr or ", ".join(a.allowed_mgr or []) or "-"
+    if counts["FAIL"]:
+        verdict, tone = f"{counts['FAIL']} of {len(rs)} CLIs failed", "bad"
+    elif counts["WARN"]:
+        verdict, tone = f"No failures, {counts['WARN']} of {len(rs)} CLIs need a look", "warn"
+    elif counts["PASS"]:
+        verdict, tone = f"All {counts['PASS']} CLIs that ran passed", "good"
+    else:
+        verdict, tone = "Nothing ran", "idle"
+    ran = counts["PASS"] + counts["FAIL"] + counts["WARN"]
+    rate = f"{round(100 * counts['PASS'] / ran)}%" if ran else "-"
+    ring, start = [], 0.0
+    for st in states:
+        if counts[st] and rs:
+            part = 100 * counts[st] / len(rs)
+            ring.append(f"<circle class='arc a-{st.replace(' ', '')}' r='15.915' cx='21' cy='21' "
+                        f"stroke-dasharray='{part:.3f} {100 - part:.3f}' stroke-dashoffset='{25 - start:.3f}'>"
+                        f"<title>{label[st]}: {counts[st]}</title></circle>")
+            start += part
+    donut = (f"<svg viewBox='0 0 42 42' class='donut'><circle class='track' r='15.915' cx='21' cy='21'></circle>"
+             f"{''.join(ring)}<text x='21' y='20.5' class='big'>{rate}</text>"
+             f"<text x='21' y='26' class='small'>pass rate</text></svg>")
+    legend = "".join(f"<li><i class='dot d-{st.replace(' ', '')}'></i>{label[st]} <b>{counts[st]}</b></li>"
+                     for st in states if counts[st])
+    icon = {"PASS": "&#10003;", "FAIL": "&#10005;", "WARN": "!", "SKIP": "&#8631;", "NOT RUN": "&#8226;"}
+    tiles = "".join(f"<div class='tile t-{st.replace(' ', '')}'><i>{icon[st]}</i><div><b>{counts[st]}</b>"
+                    f"<span>{label[st]}</span></div></div>"
+                    for st in states if counts[st] or st in ("PASS", "FAIL"))
+    tiles += (f"<div class='tile t-time'><i>&#9719;</i><div><b>{round(total_secs / 60)}</b>"
+              f"<span>minutes of tests</span></div></div>"
+              f"<div class='tile t-total'><i>#</i><div><b>{len(rs)}</b><span>CLIs in total</span></div></div>")
+    clean = {x["id"]: re.sub(r"^\d{4}-\d\d-\d\d[ T][\d:,.]+\s+(\S+\s+)?(DEBUG|INFO|WARNING|ERROR|CRITICAL):?\s*", "",
+                             re.sub(r"^(exit code \d+):?\s*", "", x["reason"] or "")).strip()
+             or (re.match(r"exit code \d+", x["reason"] or "") or [""])[0].capitalize() + ", no error text in the log"
+             for x in rs}
+    groups = {}
+    for x in rs:
+        if x["status"] in ("FAIL", "WARN"):
+            groups.setdefault(re.sub(r"'[^']*'|\"[^\"]*\"", "'…'", clean[x["id"]]), []).append(x)
+    causes = "".join(
+        f"<li class='cause c-{xs[0]['status']}'><div class='why'>"
+        f"{esc(clean[xs[0]['id']] if len({clean[x['id']] for x in xs}) == 1 else why)}</div><div class='chips'>"
+        + "".join(f"<a class='chip' href='#cli{x['id']}' title='{esc(clean[x['id']])}'>#{x['id']}</a>" for x in xs)
+        + f"</div><div class='n'>{len(xs)} CLI{'s' if len(xs) > 1 else ''}</div></li>"
+        for why, xs in sorted(groups.items(), key=lambda g: -len(g[1])))
+    rows = []
+    for x in rs:
+        script = re.search(r"([\w.-]+\.py)\b", x["cli"] or "")
+        logname = os.path.basename(x["log"]) if x["log"] else ""
+        logpath = os.path.join(outdir, "logs", logname) if logname else ""
+        base = f"logs/{logname.replace('.branch.', '.baseline.')}" if logname else ""
+        tail = ""
+        if logpath and os.path.isfile(logpath):
+            with open(logpath, encoding="utf-8", errors="replace") as f:
+                tail = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", "".join(f.readlines()[-40:]))
+        links = (f"<a class='btn' href='logs/{esc(logname)}' target='_blank'>Log</a>" if logname else "")
+        links += (f"<a class='btn ghost' href='{esc(base)}' target='_blank'>Baseline log</a>"
+                  if base and os.path.isfile(os.path.join(outdir, base)) else "")
+        secs = "" if x["secs"] is None else f"{round(x['secs'])} s"
+        tags = "".join(f"<span class='tag'>{esc(t)}</span>" for t in (x["source"], x["kind"], x["clients"]) if t)
+        body = f"<h4>Command as it was run</h4><pre class='cmd'>{esc(x['cli'] or '')}</pre>"
+        if x.get("changes"):
+            body += ("<h4>Changed by lf_cli_validate.py</h4><ul class='changes'>"
+                     + "".join(f"<li>{esc(c)}</li>" for c in x["changes"]) + "</ul>"
+                     + f"<h4>As written</h4><pre class='cmd'>{esc(x.get('original') or '')}</pre>")
+        if x.get("where"):
+            body += f"<p class='muted'>From {esc(x['where'])}</p>"
+        if tail:
+            body += f"<h4>Last lines of the log</h4><pre class='log'>{esc(tail)}</pre>"
+        rows.append(
+            f"<details class='row r-{x['status'].replace(' ', '')}' id='cli{x['id']}' data-status='{x['status']}'>"
+            f"<summary><span class='num'>#{x['id']}</span>"
+            f"<span class='pill p-{x['status'].replace(' ', '')}'>{label[x['status']]}</span>"
+            f"<span class='what'><b>{esc(script.group(1) if script else 'CLI')}</b>{tags}</span>"
+            f"<span class='reason'>{esc(clean[x['id']] if x['status'] in ('FAIL', 'WARN') else x['reason'] or '')}</span>"
+            f"<span class='secs'>{secs}</span>"
+            f"<span class='links'>{links}</span></summary><div class='body'>{body}</div></details>")
+    filters = "".join(f"<button data-f='{st}'>{label[st]} ({counts[st]})</button>" for st in states if counts[st])
+    css = """
+:root{--bg:#f4f6fb;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;
+--good:#059669;--good-s:#d1fae5;--bad:#e11d48;--bad-s:#ffe4e6;--warn:#d97706;--warn-s:#fef3c7;
+--skip:#64748b;--skip-s:#e2e8f0;--accent:#4f46e5;--accent-s:#e0e7ff;
+--hero:linear-gradient(120deg,#0f172a 0%,#1e1b4b 45%,#4338ca 100%);--shadow:0 1px 2px rgba(15,23,42,.05),0 4px 16px rgba(15,23,42,.06)}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1020;--card:#131a2e;--ink:#e2e8f0;--muted:#94a3b8;--line:#25304a;
+--good:#34d399;--good-s:rgba(52,211,153,.14);--bad:#fb7185;--bad-s:rgba(251,113,133,.14);--warn:#fbbf24;
+--warn-s:rgba(251,191,36,.14);--skip:#94a3b8;--skip-s:rgba(148,163,184,.14);--accent:#818cf8;--accent-s:rgba(129,140,248,.16);
+--shadow:0 4px 18px rgba(0,0,0,.35)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:14px/1.55 Inter,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.hero{background:var(--hero);color:#fff;padding:34px 0 78px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+.hero .wrap{display:flex;gap:30px;align-items:center;flex-wrap:wrap}
+.hero .left{flex:1 1 520px}.eyebrow{text-transform:uppercase;letter-spacing:.12em;font-size:11px;opacity:.7}
+.hero h1{margin:4px 0 14px;font-size:26px;letter-spacing:-.01em}
+.verdict{display:inline-flex;align-items:center;gap:10px;font-size:19px;font-weight:600;padding:8px 16px;
+border-radius:999px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18)}
+.verdict:before{content:"";width:10px;height:10px;border-radius:50%;background:#94a3b8;box-shadow:0 0 0 4px rgba(148,163,184,.25)}
+.verdict.bad:before{background:#fb7185;box-shadow:0 0 0 4px rgba(251,113,133,.3)}
+.verdict.good:before{background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.3)}
+.verdict.warn:before{background:#fbbf24;box-shadow:0 0 0 4px rgba(251,191,36,.3)}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}.meta span{font-size:12.5px;padding:4px 10px;border-radius:8px;
+background:rgba(255,255,255,.08);color:rgba(255,255,255,.75)}.meta b{color:#fff;font-weight:600;margin-left:4px}
+.chart{display:flex;align-items:center;gap:20px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);
+border-radius:18px;padding:16px 22px}
+.donut{width:150px;height:150px}.donut circle{fill:none;stroke-width:5.2}.track{stroke:rgba(255,255,255,.12)}
+.a-PASS{stroke:#34d399}.a-FAIL{stroke:#fb7185}.a-WARN{stroke:#fbbf24}.a-SKIP,.a-NOTRUN{stroke:#94a3b8}
+.donut text{fill:#fff;text-anchor:middle}.donut .big{font-size:8.5px;font-weight:700}.donut .small{font-size:3.4px;opacity:.75}
+.legend{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:13px;color:rgba(255,255,255,.85)}
+.legend b{color:#fff;margin-left:4px}.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px}
+.d-PASS{background:#34d399}.d-FAIL{background:#fb7185}.d-WARN{background:#fbbf24}.d-SKIP,.d-NOTRUN{background:#94a3b8}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:-48px 0 30px}
+.tile{display:flex;gap:14px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:16px;
+padding:16px 18px;box-shadow:var(--shadow)}.tile i{font-style:normal;width:42px;height:42px;border-radius:12px;display:grid;
+place-items:center;font-size:18px;font-weight:700;background:var(--accent-s);color:var(--accent)}
+.tile b{display:block;font-size:28px;line-height:1.05;letter-spacing:-.02em}.tile span{color:var(--muted);font-size:13px}
+.t-PASS i{background:var(--good-s);color:var(--good)}.t-FAIL i{background:var(--bad-s);color:var(--bad)}
+.t-WARN i{background:var(--warn-s);color:var(--warn)}.t-SKIP i,.t-NOTRUN i{background:var(--skip-s);color:var(--skip)}
+.t-PASS b{color:var(--good)}.t-FAIL b{color:var(--bad)}.t-WARN b{color:var(--warn)}
+h3{font-size:17px;margin:30px 0 12px;display:flex;align-items:center;gap:10px}
+h3 small{font-weight:500;color:var(--muted);font-size:13px}
+.causes{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.cause{border-radius:14px;padding:12px 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;
+background:var(--card);border:1px solid var(--line);border-left:5px solid var(--bad);box-shadow:var(--shadow)}
+.cause.c-WARN{border-left-color:var(--warn)}
+.cause .why{flex:1 1 420px;font:12.5px/1.5 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;word-break:break-word}
+.cause .n{font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;background:var(--bad-s);color:var(--bad);white-space:nowrap}
+.cause.c-WARN .n{background:var(--warn-s);color:var(--warn)}
+.chips{display:flex;gap:5px;flex-wrap:wrap}.chip{font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;
+background:var(--accent-s);color:var(--accent);text-decoration:none}.chip:hover{background:var(--accent);color:#fff}
+.tools{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px;background:var(--card);
+border:1px solid var(--line);border-radius:14px;padding:8px;box-shadow:var(--shadow)}
+.tools button{border:0;background:none;color:var(--muted);border-radius:9px;padding:6px 12px;cursor:pointer;
+font:inherit;font-weight:600}.tools button:hover{background:var(--bg);color:var(--ink)}
+.tools button.on{background:var(--accent);color:#fff}
+.tools input{margin-left:auto;min-width:260px;border:1px solid var(--line);background:var(--bg);color:var(--ink);
+border-radius:9px;padding:7px 12px;font:inherit;outline:none}.tools input:focus{border-color:var(--accent)}
+.row{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--skip);border-radius:12px;
+margin-bottom:8px;transition:box-shadow .15s,transform .15s}.row:hover{box-shadow:var(--shadow);transform:translateY(-1px)}
+.r-PASS{border-left-color:var(--good)}.r-FAIL{border-left-color:var(--bad)}.r-WARN{border-left-color:var(--warn)}
+.row[open]{box-shadow:var(--shadow)}
+.row summary{list-style:none;display:flex;gap:14px;align-items:center;padding:12px 16px;cursor:pointer}
+.row summary::-webkit-details-marker{display:none}
+.row summary:after{content:"›";color:var(--muted);font-size:20px;transition:transform .15s}
+.row[open] summary:after{transform:rotate(90deg)}
+.num{width:34px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+.pill{width:84px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:700;
+border-radius:999px;padding:3px 0}.pill:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.p-PASS{background:var(--good-s);color:var(--good)}.p-FAIL{background:var(--bad-s);color:var(--bad)}
+.p-WARN{background:var(--warn-s);color:var(--warn)}.p-SKIP,.p-NOTRUN{background:var(--skip-s);color:var(--skip)}
+.what{width:240px;display:flex;flex-wrap:wrap;gap:4px;align-items:center}.what b{width:100%;font-weight:650}
+.tag{font-size:11px;font-weight:600;color:var(--muted);background:var(--bg);border-radius:6px;padding:1px 7px}
+.reason{flex:1;color:var(--muted);font-size:13px;word-break:break-word}.r-FAIL .reason{color:var(--bad)}
+.r-WARN .reason{color:var(--warn)}
+.secs{width:56px;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.links{width:180px;display:flex;gap:6px;justify-content:flex-end}
+.btn{font-size:12px;font-weight:600;padding:5px 12px;border-radius:8px;background:var(--accent);color:#fff;
+text-decoration:none;white-space:nowrap;box-shadow:0 2px 6px rgba(79,70,229,.3)}.btn:hover{filter:brightness(1.1)}
+.btn.ghost{background:var(--accent-s);color:var(--accent);box-shadow:none}
+.body{border-top:1px dashed var(--line);padding:6px 20px 18px}.body h4{margin:14px 0 6px;font-size:12px;
+text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+pre{margin:0;padding:12px 14px;border-radius:10px;overflow:auto;font:12px/1.5 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+pre.cmd{background:var(--accent-s);color:var(--ink);white-space:pre-wrap;word-break:break-all}
+pre.log{background:#0b1020;color:#cbd5e1;max-height:360px}.changes{margin:0;padding-left:18px}.muted{color:var(--muted)}
+footer{margin:34px 0 50px;color:var(--muted);font-size:13px}footer a{color:var(--accent);font-weight:600}
+.hidden{display:none}
+@media print{.tools{display:none}.row{break-inside:avoid}.hero{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+"""
+    js = """
+const rows=[...document.querySelectorAll('.row')],btns=[...document.querySelectorAll('.tools button')],q=document.getElementById('q');
+let f='ALL';function apply(){const t=q.value.toLowerCase();rows.forEach(r=>r.classList.toggle('hidden',
+(f!=='ALL'&&r.dataset.status!==f)||(t&&!r.textContent.toLowerCase().includes(t))));
+btns.forEach(b=>b.classList.toggle('on',b.dataset.f===f));}
+btns.forEach(b=>b.onclick=()=>{f=b.dataset.f;apply();});q.oninput=apply;
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{f='ALL';q.value='';apply();
+const d=document.querySelector(c.getAttribute('href'));if(d)d.open=true;});
+window.onbeforeprint=()=>rows.forEach(r=>r.open=true);apply();
+"""
+    meta = [("Testbed", testbed), ("Devices", a.device_list), ("Robot", a.robot_ip), ("Run", when),
+            ("Overall", res.get("overall"))]
+    page = (
+        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>CLI validation: {esc(res.get('branch') or '')}</title><style>{css}</style></head><body>"
+        "<section class='hero'><div class='wrap'><div class='left'><div class='eyebrow'>CLI validation report</div>"
+        f"<h1>{esc(res.get('branch') or '')}</h1><div class='verdict {tone}'>{esc(verdict)}</div><div class='meta'>"
+        + "".join(f"<span>{k}<b>{esc(str(v))}</b></span>" for k, v in meta if v)
+        + f"</div></div><div class='chart'>{donut}<ul class='legend'>{legend}</ul></div></div></section>"
+        f"<div class='wrap'><div class='tiles'>{tiles}</div>"
+        + (f"<h3>Why CLIs failed <small>{len(groups)} cause{'s' if len(groups) != 1 else ''}, "
+           f"most common first</small></h3><ul class='causes'>{causes}</ul>" if causes else "")
+        + f"<h3>Every CLI <small>click one for its command and log</small></h3><div class='tools'>"
+        f"<button data-f='ALL'>All ({len(rs)})</button>{filters}"
+        "<input id='q' placeholder='Search script, reason or command'></div>"
+        + "".join(rows)
+        + "<footer>Also in this folder: <a href='report.md'>report.md</a> &middot; <a href='result.json'>result.json</a> "
+        "&middot; <a href='logs/'>all logs</a></footer>"
+        f"</div><script>{js}</script></body></html>")
+    path = os.path.join(outdir, "report.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(page)
     return path
 
 
@@ -1123,6 +1287,9 @@ def main():
                                           "it to real-client CLIs that choose no devices, so the script does not stop to ask")
     ap.add_argument("--confirm-each", action="store_true",
                     help="ask before every CLI instead of once per group at the start")
+    ap.add_argument("--report-from", metavar="RUN_DIR",
+                    help="only build report.html of a past run from its result.json, e.g. "
+                         "reports/pr_validate-20261222-051652; runs nothing")
     ap.add_argument("--jira-file", help="read the Jira description from this text file")
     ap.add_argument("--expected", help="give the Jira description / expected outcomes directly as text")
     ap.add_argument("--jira-clipboard", action="store_true", help="read the Jira description from the clipboard")
@@ -1133,6 +1300,43 @@ def main():
         signal.signal(signal.SIGTSTP, signal.default_int_handler)
 
     a.repo = os.path.abspath(a.repo)
+    if a.report_from:
+        rundir = os.path.abspath(a.report_from)
+        try:
+            with open(os.path.join(rundir, "result.json"), encoding="utf-8") as f:
+                res = json.load(f)
+        except (OSError, ValueError) as e:
+            sys.exit(f"Cannot read {rundir}/result.json: {e}")
+        if not res.get("results"):
+            clis = {c["id"]: c for c in res.get("clis") or []}
+            res["results"] = []
+            for r in res.get("runs") or []:
+                b, c = r.get("branch"), clis.get(r["id"], {})
+                r.setdefault("skipped", None)
+                status = run_level(r) if b else "SKIP"
+                errs = [re.sub(r"\s+[\w.-]+\.py \d+$", "",
+                               re.sub(r"^\d+\.\d+\s+(INFO|WARNING|ERROR|CRITICAL)\s+", "", x.strip()))
+                        for x in ((b or {}).get("tail") or "").splitlines()
+                        if re.search(r"Error|Exception|Traceback|FAIL|not found|timed out", x)]
+                reason = ("" if status == "PASS" else r["skipped"] if not b else
+                          ((f"exit code {b['rc']}" if b["rc"] else "") + (": " if b["rc"] and errs else "")
+                           + (errs[-1].strip()[:200] if errs else "")) or ", ".join(b["signals"]))
+                res["results"].append({
+                    "id": r["id"], "source": c.get("source") or r.get("source") or "verified",
+                    "kind": c.get("kind") or r.get("kind") or "standalone",
+                    "clients": c.get("clients") or r.get("clients") or "real", "status": status, "reason": reason,
+                    "secs": (b or {}).get("secs"), "log": (b or {}).get("log"), "cli": c.get("run_cli") or r["cli"],
+                    "original": c.get("cli") or r["cli"], "changes": [],
+                    "where": f"commit {c['commit']}" if c.get("commit") else ""})
+        if not res["results"]:
+            sys.exit(f"{rundir}/result.json has no CLI results to report (nothing was run)")
+        for flag, field in (("--mgr", "mgr"), ("--robot_ip", "robot_ip"), ("--device_list", "device_list")):
+            if not getattr(a, field):
+                found = [m.group(1) for x in res["results"]
+                         for m in [re.search(rf"{flag}\s+(\S+)", x["cli"] or "")] if m]
+                setattr(a, field, found[0] if found else None)
+        print(f"Report: {html_report(res, a, rundir)}")
+        sys.exit(0)
     branch, ref, pr = resolve_target(a)
     key = (jira_id_from_branch(branch) if JIRA_RE.search(branch) or not (a.cli_only or a.dry_run)
            else re.sub(r"[^\w.-]", "_", branch))
@@ -1369,7 +1573,9 @@ def main():
     for it in cli_items:
         p, r = it["parsed"], by_run.get(it["id"])
         b = r["branch"] if r else None
-        if b:
+        if b and b["rc"] == "STOPPED":
+            status, reason = "SKIP", b["reason"]
+        elif b:
             status = run_level(r)
             reason = ("script not found on the branch" if b["status"] != "ran" else
                       "" if status == "PASS" else
