@@ -106,9 +106,25 @@ Free to distribute and modify. LANforge systems must be licensed.
 INCLUDE_IN_README: False
 
 """
-import argparse, base64, codecs, contextlib, datetime, json, os, re, shlex, shutil
+import argparse
+import base64
+import codecs
+import contextlib
+import datetime
 import getpass
-import signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
 
 JIRA_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")
 VERIFIED_RE = re.compile(r"^VERIFIED CLI:\s*(.*)$", re.I)
@@ -1020,7 +1036,7 @@ def gate(static, outcomes, review, judge, runs, executed, extraction_ok, approva
         # A WARN overall can be resolved only when attributable to manually reviewed outcomes.
         if any(c["level"] == "WARN" for c in static) or not pending or judge.get("overall") != "WARN":
             return "INCONCLUSIVE", []
-    return ("MANUAL_PASS" if pending else "PASS"), [] 
+    return ("MANUAL_PASS" if pending else "PASS"), []
 
 
 def cli_gate(static, runs):
@@ -1375,7 +1391,7 @@ def main():
             saved = {}
         needs_robot = any(f in cli for cli, _, _ in candidates for f in ("--robot_ip", "--robo_ip"))
         for attr, slot, label, wanted in (("mgr", "mgr", "testbed IP (--mgr)", True),
-                                         ("robot_ip", "robot", "robot IP (--robot-ip)", needs_robot)):
+                                          ("robot_ip", "robot", "robot IP (--robot-ip)", needs_robot)):
             if getattr(a, attr) or not wanted or a.yes or not sys.stdin.isatty():
                 continue
             past = saved.get(slot, [])
