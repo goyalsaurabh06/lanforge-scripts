@@ -2728,7 +2728,6 @@ class ZoomAutomation(Realm):
                 "link_rate": (str(self.link_rate_list[index] or "").strip() or None)
                 if index < len(getattr(self, "link_rate_list", [])) else None,
                 "video_fps": self.parse_number(stats.get("video_input_frame_rate_avg")) if self.video else None,
-                "has_data": bool(stats) and any(value is not None for key, value in stats.items() if key != "is_host"),
                 "recv_video": self.format_recv_video(stats) if self.video else "–",
                 "audio_mos": audio_mos,
                 "video_mos": video_mos,
@@ -2741,6 +2740,9 @@ class ZoomAutomation(Realm):
                     row[f"{media}_{metric}"] = self.parse_number(stats.get(f"{media}_input_{key}_avg")) if enabled else None
                     row[f"{media}_sent_{metric}"] = (self.parse_number(stats.get(f"{media}_output_{key}_avg"))
                                                      if enabled else None)
+            # only values the report shows count: a client Zoom merely listed has none
+            row["has_data"] = any(value is not None for key, value in row.items()
+                                  if key.startswith(("audio_", "video_")))
             row["rating"] = self.report_mos_rating(row["overall_mos"])
             rows.append(row)
         return rows
@@ -2850,6 +2852,10 @@ class ZoomAutomation(Realm):
         enabled = [media for media in ("audio", "video") if getattr(self, media)]
         measured = [row for row in rows if any(row[f"{media}_{metric}"] is not None
                                                for media in enabled for metric in ("latency", "jitter", "loss"))]
+        if reporting and not measured:
+            findings.append({"type": "warning", "text": (
+                "No client reported received audio or video stats, so latency, jitter and packet loss could not "
+                "be checked.")})
         problems = []
         for row in measured:
             issues = []
@@ -2993,6 +2999,8 @@ class ZoomAutomation(Realm):
 
         for metric, title, unit in (("latency", "Latency", "ms"), ("jitter", "Jitter", "ms"),
                                     ("loss", "Packet Loss", "%")):
+            if all(row[f"{label.lower()}_{metric}"] is None for row in plotted for label, _color in media):
+                continue
             self.report.set_obj_html(_obj_title=f"{title} per Device ({unit})", _obj=(
                 "The graph below illustrates the average received {} {} observed for each wireless device during the "
                 "test. The X-axis represents the {} {}, while the Y-axis lists the individual wireless client "
