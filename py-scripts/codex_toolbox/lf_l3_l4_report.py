@@ -52,8 +52,8 @@ from datetime import datetime
 logger = logging.getLogger(__name__)
 csv.field_size_limit(sys.maxsize)  # 'last results' of a ping endpoint can be long
 
-# toolbox names: <res>_<port>_<test>[-<variant>...]_<kind>, kind l4 | l3 | gen
-NAME_RE = re.compile(r"^(\d+)_(.+?)(?:_([a-z]+\d?)((?:-[A-Za-z0-9]+)*))?_(l4|l3|gen)$")
+# toolbox names: <res>_<port>_<test>[-<variant>...][_p<scenario tag>]_<kind>, kind l4 | l3 | gen
+NAME_RE = re.compile(r"^(\d+)_(.+?)(?:_([a-z]+\d?)((?:-[A-Za-z0-9]+)*)(?:_p[0-9a-f]{10})?)?_(l4|l3|gen)$")
 LAYER = ("l4.", "l3.", "gen.")  # field prefixes of the endpoint layers
 
 
@@ -736,6 +736,11 @@ def app_elsewhere(stem, names):
     # a roam sweep's stem (<csv>_sweep1_<tests>) has no log of its own: the run's log is in the same folder
     logs = [stem + ".log"] + sorted(glob.glob(os.path.join(os.path.dirname(stem) or ".", "*.log")))
     log = next((open(p).read(400000) for p in logs if os.path.exists(p)), "")
+    # Only those old runs logged a 'Targets:' line. Newer runs make app endpoints on Android phones only, and their
+    # log names Androids only in 'Skipping real Android <name>' lines (names, not ports), so filtering them would
+    # drop every browser / video endpoint (seen 2026-12-22 on .117: vivo's 39 browser URLs missing from the report)
+    if "Targets:" not in log:
+        return set()
     android = set(re.findall(r"real Android (\S+)", log))
     port = lambda n: "1.%s.%s" % NAME_RE.match(n).group(1, 2) if NAME_RE.match(n) else None  # noqa: E731
     out = {n for n in app if port(n) not in android}
@@ -1267,7 +1272,7 @@ def build_page(run, summ=None, floorplan_json=None):
         tests_all.append(PORT_RESET)
 
     # per client
-    totals = {r["client"]: r for r in summary if r["level"] == "client-total"}
+    totals = {r["client"]: r for r in summary if r.get("level") == "client-total"}
     endpoint_scores = {}
     for r in summary:
         if r["level"] == "endpoint":
@@ -1965,7 +1970,7 @@ def build_compare(run, summs, details=None):
                 if (r["client"], t) in tx_ports:
                     continue
                 suites.setdefault(t, {}).setdefault(r["client"], []).append(r["result"] == "PASS")
-        totals = {r["client"]: r for r in summary if r["level"] == "client-total"}
+        totals = {r["client"]: r for r in summary if r.get("level") == "client-total"}
         for t, by in suites.items():
             for c, oks in by.items():
                 per_client.setdefault(c, [0, 0])
@@ -2017,7 +2022,8 @@ def build_compare(run, summs, details=None):
             "".join('<td class="num">%s</td>' % percent_text(success_rate(*x["clients"].get(c, (0, 0))))
                     for x in lv),
             fmt(drop(c), "%+.0f dB")) for c in sorted(clients, key=drop))
-    data = json.dumps({"levels": [x["db"] for x in lv], "tests": tests,
+    data = json.dumps({"labels": ["%g dB" % x["db"] for x in lv], "tests": tests,
+                       "aria": "client success percentages per suite at each attenuation level",
                        "pct": [[pct(x, t) for x in lv] for t in tests]})
     css = TEMPLATE[TEMPLATE.index("<style>") + 7:TEMPLATE.index("</style>")].replace("{{", "{").replace("}}", "}")
     levels = " → ".join("%g dB" % x["db"] for x in lv)
@@ -2026,7 +2032,7 @@ def build_compare(run, summs, details=None):
         "%g dB has %d" % (x["db"], x["samples"]) for x in thin)) if thin else ""
     return COMPARE.format(css=css, title=e("Attenuation comparison · %s" % levels), folder=e(os.path.basename(run)),
                           note=note, head=head, suite_rows=suite_rows, rf_rows=rf_rows, chip_rows=chip_rows,
-                          client_rows=client_rows, n_clients=len(clients), data=data,
+                          client_rows=client_rows, n_clients=len(clients), data=data, script=SWITCH_JS,
                           rssi_head="".join("<th class=\"num\">RSSI %g dB</th>" % x["db"] for x in lv),
                           dl_head="".join("<th class=\"num\">DL Mbps %g dB</th>" % x["db"] for x in lv),
                           pass_head="".join("<th class=\"num\">Suite success %g dB</th>" % x["db"] for x in lv),
@@ -2035,16 +2041,69 @@ def build_compare(run, summs, details=None):
 
 
 def level_frames(details):
-    """Each level's full report inside this one file: a level switch + an isolated frame per level (its own
-    charts / scripts unchanged), sized to its content."""
+    """Each level's full report inside this one file (report_frames)."""
+    return report_frames([("%g dB" % db, page) for db, page in details], "Full report per level", "pick a level")
+
+
+def report_frames(details, heading, hint):
+    """Full reports inside this one file: a switch + an isolated frame per report (its own charts / scripts
+    unchanged), sized to its content. details = [(label, page)]."""
     if not details:
         return ""
-    btns = "".join('<button type="button" class="lvl%s" data-i="%d">%g dB</button>' % (" on" if i == 0 else "", i, db)
-                   for i, (db, _) in enumerate(details))
-    frames = "".join('<iframe class="lvlf" title="report at %g dB" data-i="%d"%s srcdoc="%s"></iframe>' % (
-        db, i, "" if i == 0 else " hidden", html.escape(page, quote=True)) for i, (db, page) in enumerate(details))
-    return ('<h2 id="levels">Full report per level<small>pick a level</small></h2><div class="lvls">%s</div>%s'
-            % (btns, frames))
+    btns = "".join('<button type="button" class="lvl%s" data-i="%d">%s</button>' % (" on" if i == 0 else "", i, e(label))
+                   for i, (label, _) in enumerate(details))
+    frames = "".join('<iframe class="lvlf" title="%s" data-i="%d"%s srcdoc="%s"></iframe>' % (
+        e(label), i, "" if i == 0 else " hidden", html.escape(page, quote=True)) for i, (label, page) in enumerate(details))
+    return '<h2 id="levels">%s<small>%s</small></h2><div class="lvls">%s</div>%s' % (e(heading), e(hint), btns, frames)
+
+
+SWITCH_JS = """const NS = "http://www.w3.org/2000/svg";
+const el = (t, a, p) => { const n = document.createElementNS(NS, t); for (const k in a) n.setAttribute(k, a[k]); if (p) p.appendChild(n); return n; };
+const col = i => `var(--ac${i % (D.colors || 4) + 1})`;
+function draw() {
+  const box = document.getElementById("dumb"); box.innerHTML = "";
+  const lg = document.createElement("div"); lg.className = "legend";
+  lg.innerHTML = D.labels.map((l, i) => `<span><span class="sw" style="background:${col(i)}"></span>${l}</span>`).join("");
+  box.appendChild(lg);
+  const W = Math.max(320, box.clientWidth - 28), row = 30, L = 92, R = 16, T = 8, B = 26, H = T + B + row * D.tests.length;
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": D.aria}, box);
+  svg.style.height = H + "px";
+  const X = v => L + (W - L - R) * v / 100;
+  for (const v of [0, 25, 50, 75, 100]) {
+    el("line", {x1: X(v), x2: X(v), y1: T, y2: H - B, stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}, svg);
+    el("text", {x: X(v), y: H - B + 16, "text-anchor": "middle", "font-size": 10, fill: "var(--muted)"}, svg).textContent = v + "%";
+  }
+  const tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip);
+  D.tests.forEach((t, k) => {
+    const y = T + row * k + row / 2, ps = D.pct[k];
+    el("text", {x: L - 10, y: y + 4, "text-anchor": "end", "font-size": 12, fill: "var(--ink)"}, svg).textContent = t;
+    const have = ps.map((p, i) => [p, i]).filter(([p]) => p !== null);
+    if (have.length > 1) el("line", {x1: X(Math.min(...have.map(h => h[0]))), x2: X(Math.max(...have.map(h => h[0]))), y1: y, y2: y, stroke: "var(--axis)", "stroke-width": 2}, svg);
+    have.forEach(([p, i]) => el("circle", {cx: X(p), cy: y, r: 5, fill: col(i), stroke: "var(--surface)", "stroke-width": 2}, svg));
+    const hit = el("rect", {x: 0, y: y - row / 2, width: W, height: row, fill: "transparent"}, svg);
+    hit.addEventListener("pointermove", ev => {
+      tip.innerHTML = `<b>${t}</b><br>` + D.labels.map((l, i) => `<span class="sw" style="background:${col(i)}"></span>${l} <b>${ps[i] === null ? "—" : Number(ps[i].toFixed(1)) + "%"}</b>`).join("<br>");
+      const r = box.getBoundingClientRect();
+      tip.style.left = Math.min(ev.clientX - r.left + 14, box.clientWidth - tip.offsetWidth - 6) + "px";
+      tip.style.top = (ev.clientY - r.top + 12) + "px"; tip.style.opacity = 1;
+    });
+    hit.addEventListener("pointerleave", () => tip.style.opacity = 0);
+  });
+}
+draw(); let rs; window.addEventListener("resize", () => { clearTimeout(rs); rs = setTimeout(draw, 150); });
+// report switch: one embedded report at a time, each frame as tall as its page
+const fit = f => { try {
+  if (!f.hidden) f.style.height = (f.contentDocument.body.offsetHeight + 4) + "px";
+} catch (e) {} };
+document.querySelectorAll(".lvlf").forEach(f => f.addEventListener("load", () => {
+  fit(f);
+  f.contentDocument?.addEventListener("toggle", () => fit(f), true);
+}));
+document.querySelectorAll(".lvl").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".lvl").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".lvlf").forEach(f => { f.hidden = f.dataset.i !== b.dataset.i; if (!f.hidden) fit(f); });
+}));
+"""
 
 
 COMPARE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -2074,53 +2133,151 @@ a {{ color:var(--s1); }}
 {details}
 </main>
 <script>
-const D = {data}, NS = "http://www.w3.org/2000/svg";
-const el = (t, a, p) => {{ const n = document.createElementNS(NS, t); for (const k in a) n.setAttribute(k, a[k]); if (p) p.appendChild(n); return n; }};
-const col = i => `var(--ac${{i % 4 + 1}})`;
-function draw() {{
-  const box = document.getElementById("dumb"); box.innerHTML = "";
-  const lg = document.createElement("div"); lg.className = "legend";
-  lg.innerHTML = D.levels.map((l, i) => `<span><span class="sw" style="background:${{col(i)}}"></span>${{l}} dB</span>`).join("");
-  box.appendChild(lg);
-  const W = Math.max(320, box.clientWidth - 28), row = 30, L = 92, R = 16, T = 8, B = 26, H = T + B + row * D.tests.length;
-  const svg = el("svg", {{viewBox: `0 0 ${{W}} ${{H}}`, role: "img", "aria-label": "client success percentages per suite at each attenuation level"}}, box);
-  svg.style.height = H + "px";
-  const X = v => L + (W - L - R) * v / 100;
-  for (const v of [0, 25, 50, 75, 100]) {{
-    el("line", {{x1: X(v), x2: X(v), y1: T, y2: H - B, stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}}, svg);
-    el("text", {{x: X(v), y: H - B + 16, "text-anchor": "middle", "font-size": 10, fill: "var(--muted)"}}, svg).textContent = v + "%";
-  }}
-  const tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip);
-  D.tests.forEach((t, k) => {{
-    const y = T + row * k + row / 2, ps = D.pct[k];
-    el("text", {{x: L - 10, y: y + 4, "text-anchor": "end", "font-size": 12, fill: "var(--ink)"}}, svg).textContent = t;
-    const have = ps.map((p, i) => [p, i]).filter(([p]) => p !== null);
-    if (have.length > 1) el("line", {{x1: X(Math.min(...have.map(h => h[0]))), x2: X(Math.max(...have.map(h => h[0]))), y1: y, y2: y, stroke: "var(--axis)", "stroke-width": 2}}, svg);
-    have.forEach(([p, i]) => el("circle", {{cx: X(p), cy: y, r: 5, fill: col(i), stroke: "var(--surface)", "stroke-width": 2}}, svg));
-    const hit = el("rect", {{x: 0, y: y - row / 2, width: W, height: row, fill: "transparent"}}, svg);
-    hit.addEventListener("pointermove", ev => {{
-      tip.innerHTML = `<b>${{t}}</b><br>` + D.levels.map((l, i) => `<span class="sw" style="background:${{col(i)}}"></span>${{l}} dB <b>${{ps[i] === null ? "—" : Number(ps[i].toFixed(1)) + "%"}}</b>`).join("<br>");
-      const r = box.getBoundingClientRect();
-      tip.style.left = Math.min(ev.clientX - r.left + 14, box.clientWidth - tip.offsetWidth - 6) + "px";
-      tip.style.top = (ev.clientY - r.top + 12) + "px"; tip.style.opacity = 1;
-    }});
-    hit.addEventListener("pointerleave", () => tip.style.opacity = 0);
-  }});
-}}
-draw(); let rs; window.addEventListener("resize", () => {{ clearTimeout(rs); rs = setTimeout(draw, 150); }});
-// level switch: one embedded report at a time, each frame as tall as its page
-const fit = f => {{ try {{
-  if (!f.hidden) f.style.height = (f.contentDocument.body.offsetHeight + 4) + "px";
-}} catch (e) {{}} }};
-document.querySelectorAll(".lvlf").forEach(f => f.addEventListener("load", () => {{
-  fit(f);
-  f.contentDocument?.addEventListener("toggle", () => fit(f), true);
-}}));
-document.querySelectorAll(".lvl").forEach(b => b.addEventListener("click", () => {{
-  document.querySelectorAll(".lvl").forEach(x => x.classList.toggle("on", x === b));
-  document.querySelectorAll(".lvlf").forEach(f => {{ f.hidden = f.dataset.i !== b.dataset.i; if (!f.hidden) fit(f); }});
-}}));
-</script></body></html>
+const D = {data};
+{script}</script></body></html>
+"""
+
+
+# ---- overall report: several rounds of one workflow / scenario on one page ----
+
+def test_order(test):
+    return (ORDER.index(test) if test in ORDER else len(ORDER), test)
+
+
+def overall_tables(rounds):
+    """Every round's <stem>_summary.csv in long form, from its per-client rows (each endpoint verdict and each
+    port-reset verdict counted once): one row per client, test and round, and one per test and round.
+    rounds = [{"label": ..., "summary": path}]."""
+    clients = []
+    for rnd in rounds:
+        summary = rows(rnd["summary"])
+        rssi = {r["client"]: num(r.get("rssi avg dBm")) for r in summary if r.get("level") == "client-total"}
+        senders = {r["client"] for r in summary if r.get("level") == "endpoint" and r.get("test") == "mcast-tx"}
+        for r in sorted((r for r in summary if r.get("level") == "client"), key=lambda r: test_order(r["test"])):
+            total = num(r.get("endpoints")) or 1
+            passed = num(r.get("pass"))
+            passed = (total if r.get("result") == "PASS" else 0) if passed is None else passed
+            clients.append({"round": rnd["label"], "test": r["test"], "client": r["client"],
+                            "client name": r.get("client name") or r["client"], "passed": int(passed),
+                            "verdicts": int(total), "success %": round(100 * passed / total, 1),
+                            "dl Mbps": num(r.get("dl got Mbps")), "rtt ms": num(r.get("rtt ms")),
+                            "rssi avg dBm": rssi.get(r["client"]),
+                            "role": "multicast sender" if r["client"] in senders else "client"})
+    tests = OrderedDict()
+    for row in clients:
+        test = tests.setdefault((row["round"], row["test"]), {
+            "round": row["round"], "test": row["test"], "clients": 0, "passed": 0, "verdicts": 0, "dl": [], "rtt": []})
+        test["clients"] += 1
+        test["passed"] += row["passed"]
+        test["verdicts"] += row["verdicts"]
+        test["dl"] += [row["dl Mbps"]] if row["dl Mbps"] is not None else []
+        test["rtt"] += [row["rtt ms"]] if row["rtt ms"] is not None else []
+    mean = lambda values: round(sum(values) / len(values), 3) if values else None  # noqa: E731
+    tests = [dict(t, **{"success %": round(100 * t["passed"] / t["verdicts"], 1), "dl Mbps": mean(t.pop("dl")),
+                        "rtt ms": mean(t.pop("rtt"))}) for t in tests.values()]
+    return tests, clients
+
+
+def build_overall(title, note, rounds, tests, clients, details=None, links=""):
+    """One page for several rounds: overall success, each test's success per round (chart + table), each client's
+    success per test, the rounds with their files, and each round's full report (details = [(label, page)]).
+    rounds = [{"label", "tests", "started", "duration", "report"(href), "files": [(name, href)]}];
+    tests / clients = overall_tables()."""
+    labels = [r["label"] for r in rounds]
+    names = sorted({t["test"] for t in tests}, key=test_order)
+
+    def score(items):
+        passed, total = sum(x["passed"] for x in items), sum(x["verdicts"] for x in items)
+        return success_rate(passed, total), passed, total
+
+    def cell(items, bar=False):
+        pct, passed, total = score(items)
+        if not total:
+            return '<td class="na">—</td>'
+        meter = '<div class="bar"><span style="width:%.1f%%"></span></div>' % pct if bar else ""
+        return '<td class="num"><b>%s</b> <span class="sub">%d/%d</span>%s</td>' % (percent_text(pct), passed, total,
+                                                                                   meter)
+
+    pick = lambda items, **keys: [x for x in items if all(x[k] == v for k, v in keys.items())]  # noqa: E731
+    avg = lambda items, key: [x[key] for x in items if x[key] is not None]  # noqa: E731
+    fmt = lambda values, f: f % (sum(values) / len(values)) if values else "—"  # noqa: E731
+    test_rows = "".join("<tr><td><b>%s</b></td>%s%s<td class=\"num\">%s</td><td class=\"num\">%s</td></tr>" % (
+        e(t.replace("_", " ")), "".join(cell(pick(tests, test=t, round=r)) for r in labels),
+        cell(pick(tests, test=t), True), fmt(avg(pick(clients, test=t), "dl Mbps"), "%.2f"),
+        fmt(avg(pick(clients, test=t), "rtt ms"), "%.1f")) for t in names)
+    ports = list(OrderedDict.fromkeys(c["client"] for c in clients))
+    senders = {c["client"] for c in clients if c["role"] != "client"}
+    client_rows = "".join("<tr><td><b>%s</b><div class=\"sub\">%s</div></td>%s%s<td class=\"num\">%s</td></tr>" % (
+        e(pick(clients, client=p)[0]["client name"]), e(p + (" · multicast sender" if p in senders else "")), "".join(cell(pick(clients, client=p, test=t)) for t in names),
+        cell(pick(clients, client=p), True), fmt(avg(pick(clients, client=p), "rssi avg dBm"), "%.0f")) for p in ports)
+    round_rows = "".join(
+        "<tr><td><b>%s</b></td><td>%s</td><td class=\"t\">%s</td><td class=\"num\">%s</td><td class=\"num\">%d</td>"
+        "%s<td>%s</td></tr>" % (
+            e(r["label"]), e(r.get("tests", "")), e(r.get("started", "")), e(str(r.get("duration", ""))),
+            len({c["client"] for c in pick(clients, round=r["label"]) if c["role"] == "client"}), cell(pick(tests, round=r["label"]), True),
+            " · ".join('<a href="%s">%s</a>' % (e(href), e(name)) for name, href in r.get("files", []))) for r in rounds)
+    pct, passed, total = score(tests)
+    resets = pick(tests, test="port_reset")
+    tiles = [("Overall success", percent_text(pct), "%d of %d verdicts passed" % (passed, total)),
+             ("Rounds", str(len(rounds)), ", ".join(labels)),
+             ("Clients", str(len(ports) - len(senders)), "%d tests%s" % (
+                 len(names), " · + %d multicast sender" % len(senders) if senders else ""))]
+    if resets:
+        tiles.append(("Port resets", percent_text(score(resets)[0]), "%d of %d came back" % score(resets)[1:]))
+    tiles = "".join('<div class="card tile"><div class="k">%s</div><div class="v">%s</div><div class="d">%s</div></div>'
+                    % (e(k), e(v), e(d)) for k, v, d in tiles)
+    data = json.dumps({"labels": labels, "tests": [t.replace("_", " ") for t in names],
+                       "aria": "success percentage of each test in each round", "colors": 8,
+                       "pct": [[score(pick(tests, test=t, round=r))[0] for r in labels] for t in names]})
+    css = TEMPLATE[TEMPLATE.index("<style>") + 7:TEMPLATE.index("</style>")].replace("{{", "{").replace("}}", "}")
+    return OVERALL.format(css=css, title=e(title), note=note, links=links, tiles=tiles, data=data, script=SWITCH_JS,
+                          round_head="".join('<th class="num">%s</th>' % e(r) for r in labels),
+                          test_head="".join('<th class="num">%s</th>' % e(t.replace("_", " ")) for t in names),
+                          test_rows=test_rows, client_rows=client_rows, round_rows=round_rows,
+                          n_clients=len(ports) - len(senders), details=report_frames(details or [], "Full report per round",
+                                                                       "pick a round"))
+
+
+def write_overall(folder, title, note, rounds, details=None, links=""):
+    """Write <folder>/report.html + overall_by_test.csv + overall_by_client.csv for several rounds; returns the
+    report's path. rounds as build_overall, each with its "summary" path."""
+    tests, clients = overall_tables(rounds)
+    write_csv(os.path.join(folder, "overall_by_test.csv"), tests)
+    write_csv(os.path.join(folder, "overall_by_client.csv"), clients)
+    path = os.path.join(folder, "report.html")
+    with open(path, "w", encoding="utf-8") as report:
+        report.write(build_overall(title, note, rounds, tests, clients, details, links))
+    return path
+
+
+OVERALL = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>{css}
+.lvls {{ display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; }} .lvl {{ font:13px system-ui,sans-serif; padding:5px 12px;
+  border:1px solid var(--ring); border-radius:8px; background:var(--surface); color:var(--ink2); cursor:pointer; }}
+.lvl.on {{ background:var(--ink); color:var(--page); }} .lvlf {{ width:100%; border:1px solid var(--ring);
+  border-radius:12px; background:var(--page); min-height:600px; }}
+.dumb svg {{ width:100%; display:block; overflow:visible; }} .dumb {{ padding:14px 14px 8px; position:relative; }}
+td .bar {{ margin-top:4px; }} a {{ color:var(--s1); }}
+:root {{ --ac5:#8a5cd6; --ac6:#d6408f; --ac7:#6b7a8f; --ac8:#a8642a; }}
+</style></head><body><main>
+<header><h1>{title}</h1><p>{note} · {links}</p></header>
+<div class="tiles">{tiles}</div>
+<h2>Success per test<small>each dot = one round · line = the spread between rounds</small></h2>
+<div class="card dumb" id="dumb"></div>
+<div class="card tw" style="margin-top:12px"><table><thead><tr><th>Test</th>{round_head}<th class="num">All rounds</th>
+<th class="num">DL Mbps avg</th><th class="num">RTT ms avg</th></tr></thead><tbody>{test_rows}</tbody></table></div>
+<h2>Clients<small>success per test over all rounds · {n_clients} clients</small></h2>
+<div class="card tw"><table><thead><tr><th>Client</th>{test_head}<th class="num">All tests</th>
+<th class="num">RSSI avg dBm</th></tr></thead><tbody>{client_rows}</tbody></table></div>
+<h2>Rounds<small>verdicts passed per round</small></h2>
+<div class="card tw"><table><thead><tr><th>Round</th><th>Suites</th><th>Started</th><th class="num">Duration</th>
+<th class="num">Clients</th><th class="num">Success</th><th>Files</th></tr></thead><tbody>{round_rows}</tbody></table></div>
+{details}
+</main>
+<script>
+const D = {data};
+{script}</script></body></html>
 """
 
 

@@ -257,6 +257,19 @@ class Traffic:
         """Layer 4 and Generic use one endpoint per client."""
         return [(test, None)]
 
+    def endpoint_name(self, port, token):
+        resource, port_name = LFUtils.name_to_eid(port)[1:3]
+        tag = getattr(self.args, "scenario_tag", None)
+        suffix = "_p" + tag if tag else ""
+        return f"{resource}_{port_name}_{token}{suffix}_{self.kind}"
+
+    def endpoint_jobs(self, ports, variants):
+        jobs = []
+        for port in ports:
+            for token, tos in variants:
+                jobs.append((port, self.endpoint_name(port, token), tos))
+        return jobs
+
     def create(self, ports, os_of, test):
         """Every endpoint of one suite on `ports`: the layer's prepare() once (server side), then add() per client
         per variant, in parallel. Returns the names once LANforge lists them."""
@@ -267,13 +280,7 @@ class Traffic:
         logger.info("Preparing %s (%s) for %d client port(s), %d endpoint job(s) per client",
                     test, self.kind, len(ports), per_client)
 
-        # one job per endpoint: (client port, endpoint name, ToS)
-        jobs = []
-        for port in ports:
-            resource, port_name = LFUtils.name_to_eid(port)[1:3]
-            for token, tos in variants:
-                name = "%s_%s_%s_%s" % (resource, port_name, token, self.kind)
-                jobs.append((port, name, tos))
+        jobs = self.endpoint_jobs(ports, variants)
 
         names = self.prepare(test, ports, per_client, cfg)
         logger.info("Creating %d %s endpoint job(s)", len(jobs), test)
@@ -759,8 +766,7 @@ class L3Test(Traffic):
         if not a.upstream:
             raise SystemExit("%s needs --upstream (side B / multicast sender)" % test)
         if cfg["proto"] == "mcast":
-            resource, port_name = LFUtils.name_to_eid(a.upstream)[1:3]
-            sender = "%s_%s_mcast-tx_l3" % (resource, port_name)
+            sender = self.multicast_sender_name(a.upstream)
             if cfg["tos"]:
                 tos = cfg["tos"][0]
             else:
@@ -776,6 +782,9 @@ class L3Test(Traffic):
         else:
             self.share = per_client
         return []
+
+    def multicast_sender_name(self, upstream):
+        return self.endpoint_name(upstream, "mcast-tx")
 
     def add_endp(self, alias, port, etype, rate=(0, 0), pdu=(-1, -1), multi_conn=1, ip_port=-1, tos=None,
                  flags=(), **extra):
@@ -1589,11 +1598,23 @@ def run_round(lf, args, tests, ports, os_of, csv_file):
         logger.warning("No traffic or port resets to run for %s", ", ".join(tests))
         return {}, []
 
+    samples = sample_round(lf, args, names, csv_file, resetter)
+    logger.info("Evaluating %s with a %g%% pass threshold", ", ".join(tests), args.pass_pct)
+    results = samples.evaluate(args.pass_pct)
+    if names and (args.post_cleanup_cx or args.post_cleanup_all):
+        logger.info("Deleting the round's %d traffic name(s)", len(names))
+        delete_traffic(lf, names)
+    return results, samples.summary
+
+
+def sample_round(lf, args, names, csv_file, resetter=None, *, strict_reset=False):
+    """Start, sample and stop traffic, with optional concurrent port resets."""
     duration = args.duration if names else None
     watch = []
     reset_done = None
     reset_thread = None
     start_resets = None
+    reset_errors = []
     if resetter is not None:
         for client in resetter.clients:
             watch.append(client["port"])
@@ -1605,7 +1626,8 @@ def run_round(lf, args, tests, ports, os_of, csv_file):
                 if duration:
                     deadline = time.time() + Realm.duration_time_to_seconds(duration)
                 resetter.run(deadline)
-            except Exception:
+            except Exception as error:
+                reset_errors.append(error)
                 logger.exception("Port reset ended before all resets completed")
             finally:
                 reset_done.set()
@@ -1632,12 +1654,9 @@ def run_round(lf, args, tests, ports, os_of, csv_file):
             logger.info("Stopping %d traffic name(s)", len(names))
             stop_traffic(lf, names)
 
-    logger.info("Evaluating %s with a %g%% pass threshold", ", ".join(tests), args.pass_pct)
-    results = samples.evaluate(args.pass_pct)
-    if names and (args.post_cleanup_cx or args.post_cleanup_all):
-        logger.info("Deleting the round's %d traffic name(s)", len(names))
-        delete_traffic(lf, names)
-    return results, samples.summary
+    if strict_reset and reset_errors:
+        raise RuntimeError("Port reset could not complete") from reset_errors[0]
+    return samples
 
 
 def run_rounds(lf, args, ports, os_of, csv_file):
@@ -1875,12 +1894,13 @@ def run_tests(lf, args):
 
 # ---- CLI ----
 
-def add_traffic_args(p):
+def add_traffic_args(p, *, include_proto=True):
     g = p.add_argument_group("layer 4 (http, ftp, browser, video, any curl proto)")
     g.add_argument("--url", help="raw L4 url, e.g. 'dl http://host/ /dev/null'")
     g.add_argument("--upstream", help="server port: L4 URL host, L3 side B, multicast sender, e.g. 1.1.eth1")
-    g.add_argument("--proto", default="http", help="create/run: http|https|ftp|sftp|scp|tftp|smtp ... or an L3 / "
-                                                   "multicast test: tcp|udp|tcp6|udp6|qos|mcast")
+    if include_proto:
+        g.add_argument("--proto", default="http", help="create/run: http|https|ftp|sftp|scp|tftp|smtp ... or an L3 / "
+                                                       "multicast test: tcp|udp|tcp6|udp6|qos|mcast")
     g.add_argument("--dir", default="dl", choices=["dl", "ul"], help="dl = download to client, ul = upload")
     g.add_argument("--path", help="every L4 suite: path on the server (suite default: / , ftp /ftp_test.txt)")
     g.add_argument("--dest", help="local file (default /dev/null)")
@@ -1940,15 +1960,16 @@ def add_traffic_args(p):
                                      "\"iperf3 -c {dest} -t 0 -B {ip}\"")
 
 
-def add_monitor_args(p, test=False):
+def add_monitor_args(p, test=False, *, include_csv=True):
     """Sampling / CSV options; test=True adds --pass_pct and a 1m default --duration."""
     p.add_argument("--duration", default="1m" if test else None, help="e.g. 30s, 5m (monitor default: until Ctrl+C)")
     p.add_argument("--interval", type=int, default=1, help="seconds between samples")
     p.add_argument("--multithread", action="store_true",
                    help="poll WiFi messages on their own thread alongside Layer 3, Layer 4, Generic, and Port Manager")
-    p.add_argument("--csv", help="optional output file name. When omitted, the name is generated from the command "
-                                 "and selected suites inside the dated result folder. A path with a directory is "
-                                 "used as given")
+    if include_csv:
+        p.add_argument("--csv", help="optional output file name. When omitted, the name is generated from the command "
+                                     "and selected suites inside the dated result folder. A path with a directory is "
+                                     "used as given")
     p.add_argument("--detailed_csv", action="store_true", default=True,
                    help="write the combined CSV plus data split by test suite (<csv stem>_by_test/<suite>.csv: that "
                         "suite's API fields + Port Manager) and by client (<csv stem>_by_client/<client>.csv: every "
@@ -2027,7 +2048,8 @@ def build_parser():
     sub = parser.add_subparsers(dest="cmd", required=True)
     names_help = "endpoint names, e.g. 1_sta0000_http_l4 1_sta0000_udp_l3 (none = all)"
 
-    lf_create_station.add_create_args(sub.add_parser("stations", help="new virtual stations (radio plan + confirm)"))
+    lf_create_station.add_create_args(sub.add_parser("stations", help="new virtual stations (radio plan + confirm)"),
+                                      allow_cleanup=True)
     lf_create_station.add_group_parsers(sub)  # groups / profiles / dut, as lf_create_station.py
 
     p = sub.add_parser("create", help="create endpoints of --proto on clients (virtual or real)")
@@ -2058,6 +2080,13 @@ def build_parser():
                    help="one test or a comma list, e.g. http,ftp,tcp,udp,mcast: at the same time, or one after "
                         "another with --execution series (optional when every group has --group_tests)")
     add_run_args(p)
+    sub.add_parser("interactive", help="select suites by number, review or edit defaults, and run a suite",
+                   description="Select tests by number or name, enter client settings, then review the plan. "
+                               "Use the numbered edit choices to change defaults, r to run, or q to cancel.")
+    from toolbox_scenario import add_parser as add_scenario_parser, add_workflow_parser
+
+    add_scenario_parser(sub)
+    add_workflow_parser(sub, lf_create_station, add_traffic_args, add_monitor_args)
 
     # roaming under traffic lives in toolbox_roaming_standalone.py (it imports this file, so it is loaded here)
     roam = importlib.import_module("toolbox_roaming_standalone")
@@ -2136,7 +2165,10 @@ def endpoint_names(lf, args):
 
 def scenario_stations(lf, args):
     """New virtual stations (radio plan + confirm)."""
-    create_station(lf, args)
+    try:
+        create_station(lf, args)
+    except (ValueError, RuntimeError) as error:
+        raise SystemExit(f"Station creation: {error}") from error
 
 
 def scenario_groups(lf, args):
@@ -2289,8 +2321,23 @@ def write_reports(args):
 
 def main():
     args = parse_args()
+    if args.cmd == "interactive":
+        from toolbox_interactive import choose_suite
+
+        args = choose_suite(sys.modules[__name__], args)
+        if args is None:
+            print("Suite cancelled.")
+            return
     lf_logger_config.lf_logger_config().set_level(level=args.log_level)
     filter_runtime_lanforge_errors(enabled=args.log_level.lower() != "debug")
+    if args.cmd == "scenario":
+        from toolbox_scenario import run_scenario
+
+        sys.exit(run_scenario(sys.modules[__name__], args))
+    if args.cmd == "workflow":
+        from toolbox_scenario import run_workflow
+
+        sys.exit(run_workflow(sys.modules[__name__], args))
     setup(args)
     sys.exit(execute(args))
 

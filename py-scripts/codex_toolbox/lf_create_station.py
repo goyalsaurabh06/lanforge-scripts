@@ -299,10 +299,17 @@ def _os_name(r):
     return "Windows" if "Win" in hw else "Linux" if "Lin" in hw else hw
 
 
+def list_resources(lf):
+    """Return LANforge resources keyed by EID for both list and single-resource replies."""
+    reply = lf.json_get("/resource/all") or {}
+    return {eid: row for eid, row in keyed(reply.get("resources") or reply.get("resource"), key="eid").items()
+            if eid}
+
+
 def client_display_names(lf, ports):
     """Map WiFi port IDs to Resource Manager device names or short virtual station names."""
     try:
-        resources = keyed((lf.json_get("/resource/all") or {}).get("resources"))
+        resources = list_resources(lf)
     except (OSError, ValueError):
         logger.warning("Resource Manager names are unavailable. Using the port IDs in the results.")
         return {}
@@ -325,7 +332,7 @@ def client_display_names(lf, ports):
 def list_clients(lf):
     """Every WiFi client: virtual stations on LANforge resources + real clients (Android via /adb, laptops)."""
     ports = keyed((lf.json_get("/port/all") or {}).get("interfaces"), key="alias")
-    resources = keyed((lf.json_get("/resource/all") or {}).get("resources"))
+    resources = list_resources(lf)
     lanforge = {eid for eid, r in resources.items() if r.get("ct-kernel")}
     wifi = _wifi_ports(ports)
     clients = []
@@ -368,6 +375,15 @@ def list_clients(lf):
     return clients
 
 
+def print_clients(clients):
+    """Show virtual and real client ports and their current Wi-Fi connection."""
+    row = "%-8s %-9s %-6s %-14s %-18s %-17s %-15s %s"
+    fields = ("kind", "os", "eid", "port", "ssid", "bssid", "ip", "name")
+    print(row % fields)
+    for client in sorted(clients, key=lambda c: (c.get("ssid") or "~", c["kind"], c["os"])):
+        print(row % tuple(client.get("ap" if field == "bssid" else field) or "-" for field in fields))
+
+
 def wifi_port(clients, field=None):
     """{port: client} of the clients with a WiFi port, or {port: client[field]}, e.g. wifi_port(lf, "os").
     clients = a list_clients() result, or the Realm to read them from."""
@@ -405,8 +421,7 @@ def select_clients(clients, device_list):
 
 def list_radios(lf):
     """[{radio, driver, caps, max, used, free}] for non-phantom radios on LANforge resources."""
-    lanforge = {eid for eid, r in keyed((lf.json_get("/resource/all") or {}).get("resources")).items()
-                if r.get("ct-kernel")}
+    lanforge = {eid for eid, r in list_resources(lf).items() if r.get("ct-kernel")}
     out = []
     for eid, r in (lf.json_get("/radiostatus/all") or {}).items():
         if not isinstance(r, dict) or r.get("phantom") or eid.rsplit(".", 1)[0] not in lanforge:
@@ -554,7 +569,7 @@ def create_on_radios(lf, plan, cfg, prefix="sta", start="auto", mode=0, timeout=
 
 def delete_stations(lf, names):
     each(lambda n: lf.rm_port(n, check_exists=True), names)
-    LFUtils.wait_until_ports_disappear(base_url=lf.lfclient_url, port_list=names)
+    return LFUtils.wait_until_ports_disappear(base_url=lf.lfclient_url, port_list=names)
 
 
 def _port_num(eid):
@@ -567,20 +582,23 @@ def traffic_on(lf, ports):
     """(CXs, endpoints) with an endpoint on any of `ports`: L3 / multicast from /cx + /endp (an L3 CX takes both
     its endpoints, the upstream side too), L4 / Generic as CX_<endpoint>. Matched by the endpoint's eid, which
     starts with its port's shelf.resource.port; other users' traffic on other ports is left alone."""
-    def get(url, key):
+    def get(url, key, alternate=None):
         try:
-            return keyed((lf.json_get(url) or {}).get(key))
+            reply = lf.json_get(url) or {}
+            return keyed(reply.get(key) or reply.get(alternate))
         except Exception:  # noqa: BLE001  e.g. /generic/list while the Generic tab is hidden
             return {}
     info = get("/port/all?fields=alias,port", "interfaces")
     where = {_port_num(info[p].get("port")) for p in ports if p in info} - {None}
     if not where:
         return [], []
-    def on(url, key):  # noqa: E306
-        return {r.get("name") or k for k, r in get(url, key).items()
+    def on(url, key, alternate=None):  # noqa: E306
+        return {r.get("name") or k for k, r in get(url, key, alternate).items()
                 if isinstance(r, dict) and _port_num(r.get("eid")) in where}
     l3 = on("/endp/all?fields=name,eid", "endpoint")
-    other = on("/layer4/all?fields=name,eid", "endpoint") | on("/generic/list?fields=name,eid", "endpoints")
+    other = on("/layer4/all?fields=name,eid", "endpoint") | on(
+        "/generic/list?fields=name,eid", "endpoints", "endpoint"
+    )
     cx_all = {k: c for k, c in (lf.json_get("/cx/all") or {}).items() if isinstance(c, dict)}
     cxs = {k for k, c in cx_all.items() if l3 & set(c.get("endpoints") or [])}
     endps = l3 | other | {e for k in cxs for e in cx_all[k].get("endpoints") or []}
@@ -1216,7 +1234,7 @@ def add_confirmation_args(parser, subject="radio plan"):
                         help="ask before accepting the %s" % subject)
 
 
-def add_create_args(p, required=True):
+def add_create_args(p, required=True, *, allow_cleanup=False):
     """New virtual stations: how many and where (+ WiFi inputs)."""
     p.add_argument("--num", type=station_count, required=required, default=0,
                    help="total new virtual stations, or max to fill every currently free slot")
@@ -1228,13 +1246,41 @@ def add_create_args(p, required=True):
                    help="station numbering (default auto: choose the first unused number); or a lowest number")
     p.add_argument("--mode", type=int, default=0,
                    help="add_sta mode: 0 auto, 1 a, 2 b, 3 g, 5 abgn, 8 abgnAC, 12 abgnAX, 13 bgnAX ...")
+    if allow_cleanup:
+        p.add_argument("--pre_cleanup", "--precleanup", dest="station_pre_cleanup", action="store_true",
+                       help="remove existing virtual stations and their traffic on the selected radios before creating")
     add_confirmation_args(p)
     add_wifi_args(p, required)
+
+
+def station_cleanup_plan(lf, radios, radio_spec):
+    """Find virtual stations to remove and estimate the free slots after cleanup."""
+    if not radios:
+        raise ValueError("The manager reported no usable LANforge radios for station pre-cleanup")
+    selected = selected_radios(radios, radio_spec)
+    if radio_spec and radio_spec != "auto":
+        for item in radio_spec.split(","):
+            key = item.strip()
+            if not key or not selected_radios(radios, key):
+                available = ", ".join(row["radio"] for row in radios)
+                raise ValueError(f"Unknown radio or resource {key!r}. Available radios: {available}")
+    selected_ids = {row["radio"] for row in selected}
+    gone = [client for client in list_clients(lf)
+            if client["kind"] == "virtual" and client.get("port") and client.get("radio") in selected_ids]
+    removed = Counter(client["radio"] for client in gone)
+    projected = []
+    for row in selected:
+        used = max(0, row["used"] - removed[row["radio"]])
+        projected.append(dict(row, used=used, free=max(0, row["max"] - used)))
+    return projected, [client["port"] for client in gone]
 
 
 def create_from_args(lf, args):
     """Resource-manager radio plan -> confirm -> create. Returns station eids ([] if declined)."""
     radios = list_radios(lf)
+    gone = []
+    if getattr(args, "station_pre_cleanup", False):
+        radios, gone = station_cleanup_plan(lf, radios, args.radio)
     count = args.num
     if count == "max":
         available = selected_radios(radios, args.radio)
@@ -1242,11 +1288,27 @@ def create_from_args(lf, args):
         if count < 1:
             logger.info("--num max found no free station slots; keeping every existing station and creating none")
             return []
-        logger.info("--num max selected all %d currently free station slots", count)
+        timing = "after station pre-cleanup" if gone else "currently"
+        logger.info("--num max selected %d station slots available %s", count, timing)
     plan = plan_radios(radios, count, args.radio)
+    if gone:
+        print("Station pre-cleanup removes these virtual stations and their traffic:", ", ".join(gone), flush=True)
     if not confirm_plan(radios, plan, args.yes):
         logger.info("Cancelled")
         return []
+    if gone:
+        cxs, endpoints = delete_traffic(lf, gone)
+        if not delete_stations(lf, gone):
+            raise RuntimeError("Station pre-cleanup could not confirm removal of all selected stations")
+        logger.info("Station pre-cleanup removed %d stations, %d CXs and %d endpoints",
+                    len(gone), len(cxs), len(endpoints))
+        selected_ids = {row["radio"] for row in radios}
+        radios = [row for row in list_radios(lf) if row["radio"] in selected_ids]
+        if args.num == "max":
+            count = sum(row["free"] for row in radios)
+            if not count:
+                raise RuntimeError("No free station slots after station pre-cleanup")
+        plan = plan_radios(radios, count)
     return create_on_radios(lf, plan, vars(args), args.prefix, args.start, args.mode)
 
 
@@ -1263,7 +1325,8 @@ def build_parser():
     sub = parser.add_subparsers(dest="cmd", required=True)
     add_device_arg(sub.add_parser("list", help="virtual + real clients"), default="all")
     sub.add_parser("radios", help="LANforge radios and free station slots")
-    add_create_args(sub.add_parser("create", help="new virtual stations on auto-picked LANforge radios"))
+    add_create_args(sub.add_parser("create", help="new virtual stations on auto-picked LANforge radios"),
+                    allow_cleanup=True)
     p = sub.add_parser("connect", help="put selected clients (virtual or real) on a network, or each "
                                        "--group_name group on its --profile_name profile")
     add_device_arg(p, default="")
@@ -1288,7 +1351,12 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
     lf_logger_config.lf_logger_config().set_level(level=args.log_level)
-    sys.exit(execute(args) or 0)
+    try:
+        sys.exit(execute(args) or 0)
+    except (ValueError, RuntimeError) as error:
+        if args.cmd != "create":
+            raise
+        sys.exit(f"Station creation: {error}")
 
 
 def execute(args):
@@ -1318,11 +1386,7 @@ def execute(args):
     if not devs:
         sys.exit("Nothing matches --device_list '%s'" % args.device_list)
     if args.cmd == "list":
-        row = "%-8s %-9s %-6s %-14s %-18s %-17s %-15s %s"
-        print(row % ("kind", "os", "eid", "port", "ssid", "bssid", "ip", "name"))
-        for c in sorted(devs, key=lambda c: (c.get("ssid") or "~", c["kind"], c["os"])):
-            print(row % (c["kind"], c["os"], c["eid"] or "-", c["port"] or "-", c.get("ssid") or "-",
-                         c.get("ap") or "-", c.get("ip") or "-", c["name"]))
+        print_clients(devs)
     elif args.cmd == "connect":
         status = connect(lf, devs, vars(args), app_server(lf, args), args.timeout)
         return 0 if all(status.values()) else 1

@@ -15,7 +15,35 @@ python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 stations \
 
 With `--confirm`, the toolbox prints the radio allocation and asks you to approve it. After creation it logs the number of stations created on each radio and warns if any station failed to get an IP address. Run the `list` command above again and look for the new `sta` entries on your SSID. Use a connected station with an IP address and copy its full value from the `port` column, for example `1.1.sta0000`. [Run your first test](../README.md#run-your-first-test)
 
-Add the same station options to `suite` to create and test stations in one run. By default, `--num max` fills the free slots on the selected radios and preserves existing stations. With `--radio auto`, the toolbox selects radios by available capacity. A [Station Replacement Plan](../README.md#station-replacement-plan) uses `--pre_cleanup` before the toolbox counts those free slots.
+Add `--pre_cleanup` (also spelled `--precleanup`) to `stations` or `workflow … stations` to remove the existing virtual stations and their traffic on the selected radios before creating new stations. Use an exact radio ID such as `1.1.wiphy0` for a single-radio cleanup. With `--confirm`, the command shows the station IDs it will remove before starting cleanup.
+
+```zsh
+read -rs 'wifi_password?Wi-Fi password: '
+printf '\n'
+
+python3 lf_l3_l4_toolbox.py --mgr 10.28.3.103 stations \
+  --num 4 --radio 1.1.wiphy0 --ssid Robot_Testing --security wpa2 \
+  --passwd "$wifi_password" --precleanup --confirm
+```
+
+Add the same station options to `suite` to create and test stations in one run. Use the [radio picker or copyable suite command](../README.md#create-clients-on-a-specific-radio) to choose the radio and station count. By default, `--num max` fills the free slots on the selected radios and preserves existing stations. With `--radio auto`, the toolbox selects radios by available capacity. A [Station Replacement Plan](../README.md#station-replacement-plan) uses `--pre_cleanup` before the toolbox counts those free slots.
+
+## Select virtual stations
+
+Use full LANforge port IDs to select specific virtual stations. You can combine them with real device names in the same `--device_list`. The `virtual` selector matches every existing virtual station on the manager. These examples use the `lf` shortcut from [Run staged traffic from the CLI](../README.md#run-staged-traffic-from-the-cli).
+
+```bash
+# Select two virtual stations.
+lf suite tcp,udp --device_list 1.1.sta0000,1.1.sta0001 --upstream 1.1.eth2
+
+# Mix a virtual station with a real device.
+lf suite tcp,ping --device_list 1.1.sta0000,vivo23 --upstream 1.1.eth2
+
+# Select all existing virtual stations.
+lf suite tcp --device_list virtual --upstream 1.1.eth2
+```
+
+For stations saved under the same run ID, `lf clients` shows their set and position numbers. Use `--clients 1 --select 1,3` to choose stations 1 and 3 from client set 1.
 
 ## Configure existing clients
 
@@ -153,6 +181,27 @@ List the saved groups to see their selectors and the clients those selectors cur
 ```bash
 python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 groups
 ```
+
+### Use a saved group in a workflow
+
+Save a virtual-only group or a mixed group using the station ports and real device names you want. Use the same manager as your workflow.
+
+```bash
+python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 groups --save \
+  --group 'robot-virtual=1.1.sta0000,1.1.sta0001' \
+  --group 'robot-mixed=1.1.sta0000,1.1.sta0001,vivo23'
+```
+
+Use the [workflow shortcut](../README.md#run-staged-traffic-from-the-cli) to save the mixed group's current ports under the run ID. Then use its client set number for suite creation. The example assumes it is client set #1. `lf clients` shows the number.
+
+```bash
+lf clients --group robot-mixed
+lf clients
+lf suite tcp,udp --clients 1 --upstream 1.1.eth2
+lf run tcp,udp --duration 60s --interval 2
+```
+
+Use `--group robot-virtual` to save only the virtual stations. `lf suites` lists the suite numbers.
 
 ### Create a Wi-Fi profile
 

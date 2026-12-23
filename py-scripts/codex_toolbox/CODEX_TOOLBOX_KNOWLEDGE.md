@@ -1,6 +1,6 @@
 # Codex LANforge Toolbox Knowledge and Agent Handoff
 
-Last updated 2026-11-30 in Asia/Kolkata.
+Last updated 2026-12-14 in Asia/Kolkata.
 
 This file is the durable context for any developer or coding agent continuing work on the Codex LANforge Toolbox. Read this file first, then inspect the source and the CLI reference before changing behavior.
 
@@ -37,6 +37,9 @@ checkout at `/Users/mac/Projects/lanforge-scripts/py-scripts/codex_toolbox/l3_l4
 | File | Responsibility |
 | --- | --- |
 | `lf_l3_l4_toolbox.py` | Main CLI, client selection, station setup, endpoint creation, traffic control, port reset, monitoring, orchestration, and cleanup |
+| `toolbox_interactive.py` | Numbered terminal suite selection and client setup, input validation, and review of editable defaults before handing off to the standard suite runner |
+| `toolbox_scenario.py` | Resumable CLI workflows and JSON steps for saving station and CX IDs, scheduling traffic rounds, indexing their CSVs by run ID, and generating per-round and combined reports |
+| `toolbox_workflow.py` | Python API for the workflow: `Workflow(run_id)` creates numbered client sets, suites and rounds through `run_workflow` and reads everything back from the run ID (`workflow_info`); `examples/workflow_api_example.py` triggers scenarios on them |
 | `lf_l3_l4_monitor.py` | Common monitoring helpers and LANforge query/CSV collection logic |
 | `lf_l3_l4_report.py` | Summary calculations, CSV output, HTML graphs, expandable client tables, labels, and percentages |
 | `lf_l3_l4_suites.py` | Importable Python API with one function per suite and wrappers for toolbox/station operations |
@@ -44,9 +47,102 @@ checkout at `/Users/mac/Projects/lanforge-scripts/py-scripts/codex_toolbox/l3_l4
 | `lf_create_station.py` | Station, group, profile, DUT, Resource Manager, and client naming support |
 | `toolbox_roaming_standalone.py` | Robot and attenuator roaming while traffic is active |
 | `lf_l3_l4_toolbox_CLI.md` | Full CLI reference and runnable examples |
+| `cli_guide.html` and `workflow_guide.html` | Generated offline HTML guides. Both include the script example and testcase arguments (`tool_docs/script-walkthrough.md`) and the step-by-step command page `tool_docs/workflow-commands.md` (quick reference, every workflow command with options, the runnable script, example results). |
 | `tools/toolbox_check.py` | Offline regression and import checks |
 | `tools/gen_suites_docs.py` | Generates or refreshes suite API documentation from the CLI parser |
 | `l3_l4_toolbox_results/` | Local test artifacts, CSVs, logs, summaries, run metadata, and HTML reports |
+
+Scenario plans accept full-line `//` comments. Comments are ignored before parsing and do not affect step fingerprints.
+
+The CLI-first entry point is `workflow --run-id ID`. Its stages use the normal station, traffic, and monitor arguments.
+The saved manager and outputs live under `l3_l4_toolbox_results/workflows/ID/`. It uses the same stage executor,
+output locking, and CSV and report functions as the JSON scenario. Steps are numbered, not named (see below).
+On a retry, the caller supplies the options again. Raw CLI arguments, including Wi-Fi passwords, are not serialized
+in workflow checkpoints.
+
+**One name per CLI workflow (user requirement, 2026-12-14).** Without a JSON plan, the run ID is the only name the
+user gives. Workflow commands take no `--id` (and `run` has no `--profiles`). Each kind of step is numbered 1-based
+in checkpoint order: client sets (`stations`, `connect`, `clients`), suites (`create`, `suite`), rounds (`run`), and
+reports. The checkpoint key is generated as `set-N`, `suite-N`, `round-N`, or `report-N` (`WORKFLOW_KINDS`,
+`workflow_id()`), and the step folder uses the same key. Users refer to saved items by number only: `--clients 1,2`,
+`run 1,3` (or a testcase name when exactly one suite runs it), `--select`/`--reset_clients` by client position, and
+`report --rounds 1,2`. `workflow_number_refs()` and `workflow_suite_refs()` also accept an exact saved key, so runs
+saved before numbering, with names such as `tcp-ping`, still resolve. Named step IDs exist only in JSON scenario
+plans. Do not reintroduce user-chosen step names in the CLI or Python workflow.
+
+`workflow info [--json]` (`workflow_info()` / `print_workflow_info()`) shows everything mapped from the run ID:
+client sets with numbered ports and device names, suites with testcase, client-set numbers, endpoints, CX names,
+upstream, and the rounds that ran them, rounds with suite numbers, passed/failed endpoints, success percentage, and
+CSV paths, reports with their round numbers, and any incomplete step. `status` lists steps by label (`client set #1`,
+`suite #2 (udp)`, `round #1`), `suites` and `clients` list by number, and finished steps print the same labels.
+`workflow discard` drops the incomplete step (for example an Android that never came back) so later steps are
+not blocked. Its number is reused and its `steps/<key>` folder is kept. New virtual stations are saved with short `sta` names. A report result records its round keys in `runs`.
+**Example script testcase settings (2026-12-14, user requirement: documentation shows Python script examples only).**
+`examples/workflow_api_example.py` takes `--l3`/`--l4 'TEST key=value ...'` (`overrides()`: shlex-split, values
+re-quoted so a `url` with spaces stays one value; merged over `L3_SETTINGS`/`L4_SETTINGS` for that test),
+`PASS_THROUGH` options (`--ping_dest`, `--ping_interval`, `--mcast_group`, `--mcast_port`, `--multicast_tos`,
+`--file_size`), `--clients` (client sets for new suites), `--again` (create saved tests again as new suites; the
+round runs them by number), `--password`, round options `--select` and `--pass_pct`, and the `run` action with
+`--suites NUMBERS`. `tool_docs/script-walkthrough.md` has the lab-002 end-to-end example and every argument per
+testcase with script commands only; do not add `lf …` or toolbox CLI examples there.
+`--run-id` is optional in the example script (`choose_run_id()`): given, it is used; otherwise `clients` (without
+`--retry`) starts `run-YYYYMMDD-HHMMSS`, and any other call uses `workflows/.latest_run_id` (written on every call),
+falling back to the newest `scenario_state.json`. The workflow CLI itself still requires `--run-id`.
+
+**Step script with name files (2026-12-14).** `examples/toolbox_steps.py` runs one step per call (`create_stations`,
+`create_cx`, `start_cx`, `monitor`, `stop_cx`, `del_cx`, `del_stations`) on the toolbox functions (`create_station`,
+`target_ports` + `create_traffic`, `start/stop/delete_traffic`, `monitor`, `lf_create_station.delete_traffic` +
+`delete_stations`). `--out_file` saves names one per line; `--stations` / `--cx` take names, `@file`, or both.
+Unknown options of `create_cx` / `monitor` / `create_stations` pass to the toolbox command. `--replace` deletes the
+stations the previous `--out_file` listed (exact names, never radio-wide pre-cleanup); `del_stations` refuses
+non-virtual ports. No run ID or state. Docs: `tool_docs/toolbox-steps.md` (script examples only).
+
+**Overall report (2026-12-14).** `Scenario.report()` builds each round's report, then
+`lf_l3_l4_report.write_overall()` writes one `report.html` for all its rounds plus `overall_by_test.csv` and
+`overall_by_client.csv` (`overall_tables()`: long form from each round's per-client summary rows, so endpoint
+and port-reset verdicts each count once and the total matches the rounds' passed/failed). `build_overall()` shows
+overall success, a per-test dumbbell chart and table per round, a per-client table with device names (the
+multicast sender from `mcast-tx` endpoints is labelled and not counted as a client), a rounds table with suite
+numbers, local start time and links, and each round's full report embedded (`report_frames()`, with a `<base>`
+so its links resolve). The chart and switch script `SWITCH_JS` is shared with the attenuation comparison page,
+which uses `level_frames()` on `report_frames()`. Rounds are labelled `Round #N` (`Scenario.round_label()`).
+Workflow CSVs include the suite numbers for the endpoints sampled in each round. `clients.json` stores the set
+number and ports (no `port_numbers`: positions are
+computed from the saved port order when needed), and `cx.json` stores the run ID, suite number, and the client sets that supplied its ports.
+
+`workflow clients --available` queries the real and virtual client inventory without writing a checkpoint.
+`workflow connect` configures supported existing clients selected by name, selector, or group and saves their
+connected ports as a numbered client set. Its optional `--pre_cleanup` or `--precleanup` removes traffic attached
+to the selected ports after validating the selection and before applying Wi-Fi settings. This path reuses the
+existing client configuration functions and omits Wi-Fi credentials from workflow artifacts.
+
+`toolbox_workflow.Workflow(run_id, mgr=...)` drives the same workflow from Python. Each method builds the
+workflow command line from keyword options with `lf_l3_l4_suites.option_argv()` (checked against the parser) and runs
+it through `lf_l3_l4_suites._execute()`, which routes `workflow` and `scenario` to `toolbox_scenario`. The methods are
+`stations`, `connect`, `save_clients`, `create`, `suite`, `run`, `run_rounds` (a list of run options), and `report`.
+They return the new item's `workflow_info()` entry with its number. Read-back methods are `info`, `client_sets`,
+`suites`, `suite_of(ref)`, `rounds`, and `reports`. A later script needs only the run ID. `retry=True` repeats an
+interrupted step. `WorkflowError` is raised only when a step does not finish. A completed round that misses its
+threshold returns normally. Returned `argv` masks password values. `python3 toolbox_workflow.py --run-id ID [--json]`
+is the same as `workflow info`. `examples/workflow_api_example.py` is a runnable CLI (user request: run a .py, not
+copy function calls): lab values as options, actions `clients suites tcp-ping l3 l4 ping-reset ipv6 all
+combinations report info discard`, `--retry`. It prints each workflow command (`Workflow(echo=True)`) and skips
+`clients` when the run ID already has client sets. Single-test actions (`tcp udp ping qos mcast|multicast http
+ftp tcp6 udp6`) run as one round with `--parallel` (the default) or one round each with `--series`, and
+`--port_reset` adds port reset. `--create_only` creates only the named tests' CXs and runs no round. Every round creates only its missing suites, so no suite is created twice.
+Arguments are parsed with `parse_intermixed_args()`, so actions and options can be mixed. `Workflow(retry_incomplete=True)` makes the next command
+retry an interrupted step. The `workflow Python API` check runs the script end to end against the fake manager.
+
+Scenario output directories are bound to one run ID and manager. Use `--through ID` to stop after a stage and use
+`cx: "all"` or named create steps for individual rounds. A round can use a relative `delay` from the preceding step's
+checkpointed finish time or an absolute `start_at` with a timezone offset. Scheduling runs in the foreground.
+Scenario profile aliases carry a stable per-create tag so matching protocols can use the same clients independently.
+The report parser accepts tagged aliases and aliases from earlier Toolbox versions.
+
+The checkpoint is the source of truth for `runs.csv`. It records the run ID and the profile-to-endpoint mapping for
+each completed round. Scenario invocations rebuild the CSV index from the checkpoint, including after interruption
+between saving a result and writing the index. A report step with `manual: true` waits for `--step ID`. Append new
+rounds before that pending step to include them in the same report.
 
 ## Supported suites
 
@@ -198,6 +294,13 @@ one row per affected endpoint with the internal client port, Resource Manager di
 endpoint, reason, first/last occurrence, occurrence count, longest consecutive run, and recovery time/state. Repeated
 misses update the same row instead of producing an unbounded event log.
 
+A missing endpoint no longer discards the sample (changed 2026-12-17). Before, any missing endpoint skipped the
+whole cycle up to 3 times in a row: on 192.168.245.117 one Android ping endpoint that never appeared (WE-CAN app
+offline) threw away 4 of 5 cycles for all 41 clients, leaving 1 sample for a 1-minute run. Now only the missing
+endpoint's row is left out of that cycle (its data is unavailable, not zero); every other endpoint and the
+port-reset rows are kept. The warning is logged when the set of missing endpoints changes, not every second.
+`tools/toolbox_check.py` covers this with a fake stats reply.
+
 ## Report behavior and percentage semantics
 
 The HTML report is generated by `lf_l3_l4_report.py`.
@@ -306,6 +409,17 @@ There are two intentionally different max-client workflows.
 `--radio auto` considers every LANforge radio. A resource or radio list limits both the free-slot calculation and
 station creation, for example `--radio 1.2` or `--radio 1.1.wiphy0,1.1.wiphy1`.
 
+LANforge managers can return `/resource/all` as a single `resource` object keyed by its `eid` field or as a
+`resources` list keyed by resource EIDs. Radio discovery, station discovery, and client display names use the same
+normalization. A read-only check on 10.28.3.103 verified this manager returns the single-object form and that the
+cleanup preview resolves `1.1.wiphy0` after normalization.
+
+The `stations`, `workflow … stations`, and `lf_create_station.py create` commands also accept `--pre_cleanup` and
+`--precleanup`. Standalone station cleanup selects virtual stations by their actual parent radio, checks the
+projected station capacity, and honors `--confirm` before deleting anything. It removes attached CXs and traffic
+endpoints before deleting those ports, then refreshes radio capacity for creation. The offline station cleanup
+check covers full-radio replacement, scope, associated traffic, cancellation, and insufficient projected capacity.
+
 ## Verified lab runs from 2026-11-26
 
 ### LANforge 192.168.245.117
@@ -346,6 +460,8 @@ python3 -m py_compile \
   lf_l3_l4_report.py \
   lf_l3_l4_suites.py \
   lf_l3_l4_toolbox.py \
+  toolbox_scenario.py \
+  toolbox_workflow.py \
   toolbox_roaming_standalone.py
 ```
 
@@ -360,6 +476,29 @@ remain unverified.
 After transfer to the `sg` checkout on 2026-11-30, all 11 offline checks and Python compilation passed again.
 An external import using the new `PYTHONPATH` resolved the toolbox and its LANforge dependencies from that
 checkout and passed a mocked suite invocation with `multithread=True`.
+
+The 2026-12-14 offline scenario check covers staged setup, distinct TCP profiles on the same station, absolute and
+relative scheduling, interruption while waiting, adding a later round, CSV indexing, and manual reporting using a
+fake LANforge manager and clock. It also exercises the command-line workflow without a plan file, including saved
+manager settings, directly selected existing clients, profile subsets, and a failed round retried under the same ID.
+
+The 2026-12-14 checks (14 of 14) cover the numbered CLI workflow: generated `set-N`/`suite-N`/`round-N`/`report-N`
+keys, number references, the ambiguous-testcase error, refusal of `--id`, `info` and `info --json`, and the
+Python API: argv building and password masking, unknown-option rejection, read-back from the run ID alone,
+`run_rounds`, `WorkflowError`, and report round numbers. A live workflow run on 192.168.245.117 (`asus-live-001`:
+4 virtual stations and 4 real clients, TCP, UDP, and ping, both rounds 100%) predates numbered keys. `workflow info`
+reads it correctly by number. The Python API's mutating calls have not run against a live manager.
+
+The 2026-12-14 overall-report check (15 of 15) uses fixed summaries: qos 7/8, multicast with its sender, ping
+1/2, and a port reset with no endpoint count. It checks the per-test and per-client rows, averages, sender role,
+RSSI, both CSVs, the 83.3% overall, the tiles, and the embedded rounds. The report was also rebuilt from the saved
+live runs and checked in headless Chrome. lab-002 report #2 gives 59 of 61 (96.7%), which matches 40/42 + 19/19.
+asus-num-001 report #3 gives 114 of 218 (52.3%) with port resets at 3 of 4.
+
+2026-12-22 report fix: `app_elsewhere` in `lf_l3_l4_report.py` dropped every browser / video endpoint once the run
+log no longer had a `Targets:` line (live run on 192.168.245.117: vivo's 39 browser URLs were missing from the
+report). It now filters only old runs that have that line. 16 of 16 offline checks; rebuilding that run's report
+gives browser 1 of 1 for vivo. The same fix is in the standalone copy at `/Users/mac/Projects/lf_toolbox_standalone`.
 
 For report changes, also verify in a real browser:
 

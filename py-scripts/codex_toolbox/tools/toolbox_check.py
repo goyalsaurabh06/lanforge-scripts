@@ -14,6 +14,7 @@ EXAMPLES:
     LANFORGE_SCRIPTS=/path/to/lanforge-scripts tools/toolbox_check.py   # folder moved outside lanforge-scripts
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -46,7 +47,10 @@ def helps():
     """Every command of every toolbox script answers --help (exit 0)."""
     cmds = [["lf_l3_l4_toolbox.py"]] + [["lf_l3_l4_toolbox.py", c] for c in (
         "stations", "groups", "profiles", "dut", "create", "start", "stop", "delete", "list", "monitor", "test", "run",
-        "suite", "roam")] + \
+        "suite", "interactive", "scenario", "workflow", "roam")] + \
+        [["lf_l3_l4_toolbox.py", "workflow", "--run-id", "check", stage] for stage in
+         ("stations", "clients", "connect", "create", "suite", "run", "report", "status", "suites", "info",
+          "discard")] + \
         [["lf_l3_l4_toolbox.py", "roam", m] for m in ("attenuators", "robot")] + \
         [["lf_create_station.py"]] + [["lf_create_station.py", c] for c in
                                       ("list", "radios", "create", "connect", "disconnect", "delete", "groups",
@@ -226,6 +230,24 @@ def logic(tb, rs):
         written_fault = next(csv.DictReader(fault_file))
     assert written_fault["client name"] == "sta0000" and written_fault["reason"] == \
         "endpoint missing from LANforge stats"
+    # one endpoint missing from the stats: only its row is left out, the sample is kept for everyone else
+    partial_monitor = object.__new__(tb.Monitor)
+    partial_monitor.name_kinds = {"1_sta0000_http_l4": "l4", "30_wlan0_ping_gen": "gen"}
+    partial_monitor.pmap = {"1_sta0000_http_l4": "1.1.sta0000", "30_wlan0_ping_gen": "1.30.wlan0"}
+    partial_monitor.sample_sources = [("1_sta0000_http_l4", "l4", "http", "1.1.sta0000"),
+                                      ("30_wlan0_ping_gen", "gen", "ping", "1.30.wlan0"),
+                                      ("", "", "port_reset", "1.1.sta0001")]
+    partial_monitor.client_names, partial_monitor.groups = {}, {}
+    partial_monitor.unavailable, partial_monitor.events = set(), []
+    partial_monitor.faults, partial_monitor.missing_streak, partial_monitor.faults_dirty = {}, {}, False
+    partial_monitor.missing_logged, partial_monitor.fault_csv = set(), "x_faults.csv"
+    partial_monitor.multithread, partial_monitor.wifi_on = False, False
+    partial_monitor.stats = lambda poll_wifi=False: ({"1_sta0000_http_l4": {"bytes-rd": 5}}, {})
+    partial_rows = partial_monitor.sample()
+    assert [r["endpoint"] for r in partial_rows] == ["1_sta0000_http_l4", ""]
+    assert partial_rows[0]["l4.bytes-rd"] == 5 and partial_monitor.faults["30_wlan0_ping_gen"]["occurrences"] == 1
+    partial_monitor.sample()
+    assert len(partial_monitor.events) == 1  # same missing set: warned once, not every second
     noisy = __import__("logging").LogRecord("lf", 40, "/tmp/LFRequest.py", 396, "full response", (), None)
     normal = __import__("logging").LogRecord("toolbox", 40, "/tmp/toolbox.py", 1, "error", (), None)
     assert not tb.RuntimeLFRequestFilter().filter(noisy) and tb.RuntimeLFRequestFilter().filter(normal)
@@ -350,6 +372,675 @@ def suites_api(su, tb):
     return "%d suites, roam / stations / groups options -> CLI, docstrings list every option" % len(su.suites())
 
 
+def station_cleanup(tb):
+    """Check radio-scoped deletion and station creation without a live manager."""
+    from unittest.mock import patch
+
+    cs = tb.lf_create_station
+    radio = "1.1.wiphy0"
+    other_radio = "1.1.wiphy1"
+    target, other, real = "1.1.sta0000", "1.1.sta0001", "1.1.wlan0"
+    clients = [{"kind": "virtual", "port": target, "radio": radio},
+               {"kind": "virtual", "port": other, "radio": other_radio},
+               {"kind": "real", "port": real, "radio": radio}]
+    full = {"radio": radio, "max": 2, "free": 0, "used": 2}
+    empty_slot = {"radio": radio, "max": 2, "free": 1, "used": 1}
+    untouched = {"radio": other_radio, "max": 4, "free": 3, "used": 1}
+    events = []
+
+    class FakeManager:
+        def json_get(self, url):
+            responses = {
+                "/resource/all": {"resource": {"eid": "1.1", "entity id": "NA", "ct-kernel": True}},
+                "/port/all": {"interfaces": [
+                    {target: {"alias": "sta0000", "port type": "WIFI-STA", "parent dev": "wiphy0"}},
+                    {other: {"alias": "sta0001", "port type": "WIFI-STA", "parent dev": "wiphy1"}},
+                ]},
+                "/adb/all": {},
+                "/radiostatus/all": {
+                    radio: {"max_sta": "2", "stations_up": "2"},
+                    other_radio: {"max_sta": "4", "stations_up": "1"},
+                },
+                "/port/all?fields=alias,port": {"interfaces": [
+                    {target: {"port": "1.1.3"}}, {other: {"port": "1.1.4"}}, {real: {"port": "1.1.5"}},
+                ]},
+                "/endp/all?fields=name,eid": {"endpoint": [
+                    {"target-a": {"eid": "1.1.3.1"}}, {"other-a": {"eid": "1.1.4.1"}},
+                ]},
+                "/layer4/all?fields=name,eid": {"endpoint": [{"real-l4": {"eid": "1.1.5.1"}}]},
+                "/generic/list?fields=name,eid": {"endpoint": [{"target-ping": {"eid": "1.1.3.1"}}]},
+                "/cx/all": {"target-cx": {"endpoints": ["target-a", "target-b"]},
+                            "other-cx": {"endpoints": ["other-a", "other-b"]}},
+            }
+            return responses[url]
+
+        def stop_cx(self, name):
+            events.append(("stop", name))
+
+        def rm_cx(self, name):
+            events.append(("remove CX", name))
+
+        def rm_endp(self, name):
+            events.append(("remove endpoint", name))
+
+    def delete(lf, ports):
+        events.append(("remove stations", ports))
+        return True
+
+    def create(lf, plan, *options):
+        events.append(("create", plan))
+        return [target]
+
+    lf = FakeManager()
+    radios = cs.list_radios(lf)
+    assert [row["radio"] for row in radios] == [radio, other_radio]
+    assert cs.station_cleanup_plan(lf, radios, radio)[1] == [target]
+    with patch.object(lf, "json_get", return_value={"resources": [{"1.1": {"ct-kernel": True}},
+                                                                {"1.2": {"ct-kernel": False}}]}):
+        assert list(cs.list_resources(lf)) == ["1.1", "1.2"]
+    invalid = tb.parse_args(["stations", "--num", "1", "--radio", "1.1.wiphy9", "--ssid", "Lab", "--precleanup"])
+    try:
+        tb.scenario_stations(lf, invalid)
+        raise AssertionError("An unknown radio should fail before starting cleanup")
+    except SystemExit as error:
+        assert "Unknown radio or resource '1.1.wiphy9'" in str(error), error
+        assert f"Available radios: {radio}, {other_radio}" in str(error), error
+    assert not events
+
+    options = ["--num", "max", "--radio", radio, "--ssid", "Lab"]
+    args = tb.parse_args(["stations", *options, "--precleanup"])
+    assert args.station_pre_cleanup
+    assert tb.parse_args(["workflow", "--run-id", "batch", "stations", *options, "--pre_cleanup"]).station_pre_cleanup
+    assert cs.parse_args(["create", *options, "--pre_cleanup"]).station_pre_cleanup
+    with patch.object(cs, "list_radios", side_effect=[[full, untouched], [empty_slot, untouched]]), \
+            patch.object(cs, "list_clients", return_value=clients), patch.object(cs, "confirm_plan", return_value=True), \
+            patch.object(cs, "delete_stations", side_effect=delete), patch.object(cs, "create_on_radios", side_effect=create), \
+            patch.object(cs, "each", side_effect=lambda fn, items: [fn(item) for item in items]):
+        assert tb.create_station(lf, args) == [target]
+    assert events == [("stop", "CX_target-ping"), ("stop", "target-cx"),
+                      ("remove CX", "CX_target-ping"), ("remove CX", "target-cx"),
+                      ("remove endpoint", "target-a"), ("remove endpoint", "target-b"), ("remove endpoint", "target-ping"),
+                      ("remove stations", [target]), ("create", {radio: 1})]
+
+    with patch.object(cs, "list_radios", return_value=[full, untouched]), \
+            patch.object(cs, "list_clients", return_value=clients), patch.object(cs, "confirm_plan", return_value=False), \
+            patch.object(cs, "delete_traffic") as traffic, patch.object(cs, "delete_stations") as stations, \
+            patch.object(cs, "create_on_radios") as create_stations:
+        assert tb.create_station(lf, args) == []
+        oversized = tb.parse_args(["stations", *options, "--num", "3", "--precleanup"])
+        try:
+            tb.create_station(lf, oversized)
+            raise AssertionError("Cleanup should reject an oversized plan before deleting stations")
+        except SystemExit as error:
+            assert "need 3" in str(error), error
+        assert not traffic.called and not stations.called and not create_stations.called
+    with patch.object(cs, "list_radios", return_value=[full, untouched]), \
+            patch.object(cs, "list_clients", return_value=clients), patch.object(cs, "confirm_plan", return_value=True), \
+            patch.object(cs, "delete_traffic", return_value=([], [])), \
+            patch.object(cs, "delete_stations", return_value=False), patch.object(cs, "create_on_radios") as create_stations:
+        try:
+            tb.create_station(lf, args)
+            raise AssertionError("Station creation should stop when removal cannot be confirmed")
+        except RuntimeError as error:
+            assert "confirm removal" in str(error), error
+        assert not create_stations.called
+    return "CLI flags, selected radio only, associated traffic removal, count validation, confirmation"
+
+
+def scenario_workflow(tb):
+    """Exercise the scenario CLI, scheduling, endpoint selection, and CSV mapping offline."""
+    from contextlib import redirect_stderr, redirect_stdout
+    import csv
+    from datetime import datetime, timedelta, timezone
+    from io import StringIO
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import toolbox_scenario as scenario
+
+    class Clock(datetime):
+        current = datetime(2026, 12, 14, 8, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current.astimezone(tz)
+
+    port = "1.1.sta0000"
+    existing_port = "1.2.wlan0"
+    inventory = [
+        {"name": "sta0000", "port": port, "ip": "192.0.2.10", "os": "Linux", "kind": "virtual",
+         "radio": "1.1.wiphy0"},
+        {"name": "laptop", "port": existing_port, "ip": "192.0.2.11", "os": "Linux", "kind": "real",
+         "radio": "1.2.wiphy0"},
+    ]
+    endpoints, rounds = set(), []
+
+    def sleep(seconds):
+        Clock.current += timedelta(seconds=seconds)
+
+    def create(lf, args, test, picked, os_of):
+        layer = tb.L3Test(lf, args)
+        variants = layer.endpoint_variants(test, layer.settings(test))
+        names = [name for _, name, _ in layer.endpoint_jobs(picked, variants)]
+        endpoints.update(names)
+        return names
+
+    def sample(lf, args, names, path, resetter, *, strict_reset):
+        rounds.append((Clock.current, names))
+        tb.write_csv(path, [{"endpoint": name} for name in names])
+        summary = Path(path).with_name("samples_summary.csv")
+        tb.write_csv(str(summary), [{"endpoint": name} for name in names])
+        sleep(2)
+        return SimpleNamespace(saved=True, interrupted=False, evaluate=lambda pct: dict.fromkeys(names, True))
+
+    def report(folder):
+        path = Path(folder) / "report.html"
+        path.write_text("<!doctype html><title>Round report</title>", encoding="utf-8")
+        return [str(path)]
+
+    def profile(key, clients, rate):
+        return {"id": key, "action": "create", "clients": clients,
+                "args": ["--proto", "tcp", "--upstream", "1.1.eth2", "--download", rate]}
+
+    steps = [
+        {"id": "stations", "action": "stations", "args": ["--num", "1", "--ssid", "Lab"]},
+        {"id": "existing", "action": "clients", "names": ["laptop"]},
+        profile("tcp-low", ["stations", "existing"], "1M"),
+        profile("tcp-high", "stations", "5M"),
+        {"id": "all-traffic", "action": "run", "cx": "all", "start_at": "2026-12-14T13:30:05+05:30"},
+        {"id": "subset", "action": "run", "cx": ["tcp-high"], "delay": 10},
+        {"id": "final-report", "action": "report", "manual": True},
+    ]
+
+    with TemporaryDirectory() as directory, patch.object(scenario, "datetime", Clock), \
+            patch.object(scenario, "sleep", sleep), patch.object(scenario.Scenario, "manager", return_value=object()), \
+            patch.object(tb, "create_station", return_value=[port]) as stations, \
+            patch.object(tb, "list_clients", return_value=inventory), \
+            patch.object(tb, "create_traffic", side_effect=create), \
+            patch.object(tb.L3Test, "existing", return_value=endpoints), \
+            patch.object(tb, "result_file"), patch.object(tb, "sample_round", side_effect=sample), \
+            patch.object(tb.rp, "reports", side_effect=report):
+        plan, output = Path(directory) / "plan.json", Path(directory) / "output"
+
+        def launch(*flags, expected=0):
+            args = tb.parse_args(["scenario", str(plan), "--output", str(output), *flags])
+            log = StringIO()
+            with redirect_stdout(log), redirect_stderr(log):
+                status = scenario.run_scenario(tb, args)
+            assert status == expected, log.getvalue()
+
+        scenario.write_json(plan, {"steps": steps})
+        launch("--run-id", "batch-one", "--step", "stations")
+        assert stations.call_count == 1 and not endpoints
+        launch("--through", "tcp-high")
+        assert len(endpoints) == 3 and not rounds
+        with patch.object(scenario, "sleep", side_effect=KeyboardInterrupt):
+            launch("--step", "all-traffic", expected=130)
+        state_path = output / "scenario_state.json"
+        assert "all-traffic" not in scenario.read_json(state_path)["steps"]
+        launch("--step", "all-traffic")
+        assert rounds[0][0].isoformat() == "2026-12-14T08:00:05+00:00"
+        assert len(rounds[0][1]) == 3
+        assert all(tb.token_of(name) == "tcp" and tb.kind_of(name) == "l3" for name in endpoints)
+        assert {tb.rp.NAME_RE.match(name).group(2) for name in endpoints} == {"sta0000", "wlan0"}
+
+        sleep(6)  # A gap between invocations counts toward the next round's delay.
+        launch()
+        assert rounds[1][0].isoformat() == "2026-12-14T08:00:17+00:00"
+        assert rounds[1][1] == [rounds[0][1][-1]]
+        assert not (output / "steps/final-report").exists()
+        steps.insert(-1, {"id": "extra", "action": "run", "cx": "tcp-low", "delay": 0})
+        scenario.write_json(plan, {"steps": steps})
+        launch("--through", "extra")
+        (output / "runs.csv").unlink()
+        launch("--step", "final-report")
+        with (output / "runs.csv").open(newline="") as csv_file:
+            rows = list(csv.DictReader(csv_file))
+        assert [row["step"] for row in rows] == ["all-traffic", "subset", "extra"]
+        assert all(row["run_id"] == "batch-one" and (output / row["csv"]).exists() for row in rows)
+        assert json.loads(rows[1]["profile_endpoints"]) == {"tcp-high": rounds[1][1]}
+        final = output / "steps/final-report/attempt-1"
+        with (final / "scenario_summary.csv").open(newline="") as csv_file:
+            assert len(list(csv.DictReader(csv_file))) == 3
+        assert "Run ID batch-one" in (final / "report.html").read_text()
+        launch("--run-id", "different", "--status", expected=1)
+        assert stations.call_count == 1
+
+        with patch.object(tb, "RESULTS_DIR", directory):
+            def workflow(*flags, expected=0):
+                args = tb.parse_args(["workflow", "--run-id", "cli-batch", *flags])
+                log = StringIO()
+                with redirect_stdout(log), redirect_stderr(log):
+                    status = scenario.run_workflow(tb, args)
+                assert status == expected, log.getvalue()
+                return log.getvalue()
+
+            workflow("status", expected=1)
+            listing = workflow("--mgr", "192.0.2.20", "--mgr_port", "8081", "clients", "--available")
+            assert "192.0.2.20:8081" in listing and port in listing and existing_port in listing
+            listing = workflow("clients", "--available", "--device_list", "real")
+            assert existing_port in listing and port not in listing
+            assert not (Path(directory) / "workflows/cli-batch").exists()
+            saved = workflow("--mgr", "192.0.2.20", "--mgr_port", "8081",
+                             "stations", "--num", "1", "--ssid", "Lab", "--passwd", "test-only-password", "--precleanup")
+            assert "Client set #1 saved: 1 clients" in saved
+            assert stations.call_args.args[1].station_pre_cleanup
+            saved = workflow("clients", "--names", "laptop")
+            assert "Client set #2 saved: 1 clients" in saved
+            listing = " ".join(workflow("clients").split())
+            assert f"1 1 {port} sta0000" in listing and f"2 1 {existing_port} laptop" in listing
+            created = workflow("create", "--clients", "1,2", "--proto", "tcp", "--upstream", "1.1.eth2")
+            assert "Suite #1 (tcp) created: 2 endpoints on 2 clients" in created
+            created = workflow("create", "--device_list", existing_port, "--proto", "udp", "--upstream", "1.1.eth2")
+            assert "Suite #2 (udp) created" in created
+            listing = workflow("suites")
+            assert "1 tcp 2 2 None" in " ".join(listing.split())
+            assert "2 udp 1 1 None" in " ".join(listing.split())
+            assert "suite numbers" in workflow("run", "--suites", "9", expected=1)
+            before = Clock.current
+            workflow("run", "--suites", "1", "--duration", "20s", "--interval", "2")
+            assert [tb.token_of(name) for name in rounds[-1][1]] == ["tcp", "tcp"]
+            listing = " ".join(workflow("suites").split())
+            assert "1 tcp 2 2 #1" in listing and "2 udp 1 1 None" in listing
+            with patch.object(tb, "sample_round", side_effect=ValueError("mock collection error")):
+                workflow("run", "--suites", "2", "--delay", "10", "--duration", "20s", expected=1)
+            workflow("report", expected=1)
+            workflow("--retry", "run", "--suites", "2", "--delay", "10", "--duration", "20s")
+            assert rounds[-1][0] == before + timedelta(seconds=12)
+            assert [tb.token_of(name) for name in rounds[-1][1]] == ["udp"]
+            workflow("suite", "tcp,typo", "--clients", "1", "--upstream", "1.1.eth2", expected=1)
+            assert "Unknown client set" in workflow("suite", "tcp", "--clients", "9", "--upstream", "1.1.eth2",
+                                                    expected=1)
+            created = workflow("suite", "tcp,udp", "--clients", "1", "--upstream", "1.1.eth2",
+                               "--l3", "tcp download=5M", "--l3", "udp download=2M")
+            assert "Suite #3 (tcp) created" in created and "Suite #4 (udp) created" in created
+            assert "Several saved suites run 'tcp': #1, #3" in workflow("run", "tcp", "--duration", "20s",
+                                                                          expected=1)
+            workflow("run", "3,1", "--duration", "20s")
+            assert len(rounds[-1][1]) == 3
+            workflow("report")
+
+            def fail_second(lf, args, test, picked, os_of):
+                if test == "udp":
+                    raise ValueError("mock setup error")
+                return create(lf, args, test, picked, os_of)
+
+            with patch.object(tb, "create_traffic", side_effect=fail_second):
+                workflow("suite", "tcp,udp", "--clients", "1", "--upstream", "1.1.eth2", expected=1)
+            listing = " ".join(workflow("suites").split())
+            assert "5 tcp 1 1 None" in listing and " 6 udp" not in listing
+            workflow("--retry", "suite", "tcp", "--clients", "1", "--upstream", "1.1.eth2", expected=1)
+            backup = scenario.read_json(Path(directory) / "workflows/cli-batch/scenario_state.json")
+            assert "Discarded incomplete suite #6 (udp)" in workflow("discard")
+            assert "There is no incomplete step" in workflow("discard", expected=1)
+            scenario.write_json(Path(directory) / "workflows/cli-batch/scenario_state.json", backup)  # retry it below
+            created = workflow("--retry", "suite", "udp", "--clients", "1", "--upstream", "1.1.eth2")
+            assert "Suite #6 (udp) created" in created
+            workflow("status")
+            workflow("--mgr", "192.0.2.99", "status", expected=1)
+
+            output = Path(directory) / "workflows/cli-batch"
+            checkpoint = output / "scenario_state.json"
+            assert "test-only-password" not in checkpoint.read_text()
+            state = scenario.read_json(checkpoint)
+            assert (state["manager"], state["manager_port"]) == ("192.0.2.20", 8081)
+            assert state["steps"]["round-2"]["attempt"] == 2
+            assert list(state["steps"]) == ["set-1", "set-2", "suite-1", "suite-2", "round-1", "round-2", "suite-3",
+                                            "suite-4", "round-3", "report-1", "suite-5", "suite-6"]
+            client_set = scenario.read_json(output / state["steps"]["set-1"]["result"]["artifact"])
+            assert client_set["run_id"] == "cli-batch" and client_set["client_set_number"] == 1
+            assert client_set["client_set_id"] == "set-1" and "port_numbers" not in client_set
+            cx = scenario.read_json(output / state["steps"]["suite-1"]["result"]["artifact"])
+            assert cx["run_id"] == "cli-batch" and cx["suite_id"] == "suite-1" and cx["suite_number"] == 1
+            assert cx["client_sets"] == {"set-1": 1, "set-2": 2}
+            failed_plan = scenario.read_json(output / "steps/suite-6/attempt-1/planned-cx.json")
+            retried_cx = scenario.read_json(output / state["steps"]["suite-6"]["result"]["artifact"])
+            assert failed_plan["suite_number"] == retried_cx["suite_number"] == 6
+            with (output / "runs.csv").open(newline="") as csv_file:
+                rows = list(csv.DictReader(csv_file))
+            assert [row["step"] for row in rows] == ["round-1", "round-2", "round-3"]
+            assert [json.loads(row["suite_numbers"]) for row in rows] == [{"suite-1": 1}, {"suite-2": 2}, {"suite-1": 1, "suite-3": 3}]
+            assert all(row["run_id"] == "cli-batch" for row in rows)
+            assert (output / state["steps"]["report-1"]["result"]["report"]).exists()
+            aliases = {"tcp-baseline": state["steps"]["suite-1"], "udp-load": state["steps"]["suite-2"]}
+            selected = tb.parse_args(["workflow", "--run-id", "cli-batch", "run", "tcp,udp"])
+            assert scenario.workflow_step(tb, selected, aliases)["cx"] == ["tcp-baseline", "udp-load"]
+            aliases["tcp-alternate"] = state["steps"]["suite-3"]
+            try:
+                scenario.workflow_step(tb, selected, aliases)
+                raise AssertionError("An ambiguous testcase should require a suite number")
+            except ValueError as error:
+                assert "#1, #3" in str(error), error
+            aliases["tcp"] = state["steps"]["suite-1"]
+            assert scenario.workflow_step(tb, selected, aliases)["cx"] == ["tcp", "udp-load"]
+
+            config_events = []
+
+            def cleanup_clients(lf, ports):
+                config_events.append(("cleanup", ports))
+                return ["old-cx"], ["old-endpoint"]
+
+            def connect_clients(lf, clients, cfg, server_ip, timeout):
+                config_events.append(("connect", [client["port"] for client in clients], cfg["ssid"], server_ip, timeout))
+                assert cfg["passwd"] == "connect-test-password"
+                return {client["port"]: client["ip"] for client in clients}
+
+            with patch.object(tb.lf_create_station, "delete_traffic", side_effect=cleanup_clients), \
+                    patch.object(tb.lf_create_station, "connect", side_effect=connect_clients):
+                workflow("connect", "--names", "laptop,sta0000", "--ssid", "Lab 2", "--security", "wpa2",
+                         "--passwd", "connect-test-password", "--server_ip", "192.0.2.1",
+                         "--timeout", "30", "--precleanup")
+                assert config_events == [("cleanup", [existing_port, port]),
+                                         ("connect", [existing_port, port], "Lab 2", "192.0.2.1", 30)]
+                workflow("suite", "tcp", "--clients", "3", "--upstream", "1.1.eth2")
+                workflow("connect", "--device_list", "real,missing", "--ssid", "Lab 2",
+                         "--precleanup", expected=1)
+                assert len(config_events) == 2
+            assert "connect-test-password" not in checkpoint.read_text()
+            state = scenario.read_json(checkpoint)
+            configured = state["steps"]["set-3"]["result"]
+            assert configured["ports"] == [existing_port, port] and configured["ssid"] == "Lab 2"
+            assert configured["client_set_number"] == 3
+            assert state["steps"]["suite-7"]["result"]["client_sets"] == {"set-3": 3}
+            info = scenario.workflow_info(state, output)
+            assert [item["number"] for item in info["client_sets"]] == [1, 2, 3]
+            assert [(item["number"], item["test"]) for item in info["suites"]][-1] == (7, "tcp")
+            assert [item["number"] for item in info["rounds"]] == [1, 2, 3] and info["reports"][0]["rounds"] == [1, 2, 3]
+            assert info["client_sets"][0]["ports"] == [{"number": 1, "port": port, "name": "sta0000"}]
+            assert "Client sets" in workflow("info") and json.loads(workflow("info", "--json"))["run_id"] == "cli-batch"
+            try:
+                with redirect_stderr(StringIO()):
+                    tb.parse_args(["workflow", "--run-id", "cli-batch", "run", "--id", "named"])
+                raise AssertionError("CLI workflow steps take no --id: the run ID is the only name")
+            except SystemExit:
+                pass
+    return "CLI and JSON, station setup, timed rounds, retry, CSV index, manual report"
+
+
+def workflow_api(tb):
+    """Drive a workflow from Python (toolbox_workflow.Workflow) against a fake LANforge and read it back."""
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import toolbox_scenario as scenario
+    import toolbox_workflow as api
+
+    port, laptop = "1.1.sta0000", "1.2.wlan0"
+    inventory = [
+        {"name": "sta0000", "port": port, "ip": "192.0.2.10", "os": "Linux", "kind": "virtual", "radio": "1.1.wiphy0"},
+        {"name": "laptop", "port": laptop, "ip": "192.0.2.11", "os": "Linux", "kind": "real", "radio": "1.2.wiphy0"},
+    ]
+    endpoints, samples = set(), []
+
+    def create(lf, args, test, picked, os_of):
+        layer = tb.L3Test(lf, args) if test in tb.L3Test.TESTS else tb.GenTest(lf, args) if test in tb.GenTest.TESTS \
+            else tb.L4Test(lf, args)
+        names = [name for _, name, _ in layer.endpoint_jobs(picked, layer.endpoint_variants(test, layer.settings(test)))]
+        if test == "mcast":
+            names.append(layer.multicast_sender_name(args.upstream))
+        endpoints.update(names)
+        return names
+
+    def sample(lf, args, names, path, resetter, *, strict_reset):
+        samples.append(names)
+        tb.write_csv(path, [{"endpoint": name} for name in names])
+        tb.write_csv(str(Path(path).with_name("samples_summary.csv")), [{"endpoint": name} for name in names])
+        verdicts = dict.fromkeys(names, True)
+        if resetter is not None:  # one verdict per reset client, as the real round adds
+            verdicts.update({"reset " + client["port"]: True for client in resetter.clients})
+        return SimpleNamespace(saved=True, interrupted=False, evaluate=lambda pct: verdicts)
+
+    class Resetter:
+        NAME = tb.PortReset.NAME
+
+        def __init__(self, lf, args, ports, csv_file):
+            self.clients = [{"port": port} for port in ports]
+            self.rows = [{"client": port, "result": "PASS"} for port in ports]
+
+    def report(folder):
+        path = Path(folder) / "report.html"
+        path.write_text("<!doctype html><title>Round report</title>", encoding="utf-8")
+        return [str(path)]
+
+    argv = api.workflow_argv("demo", "run", mgr="192.0.2.20", top={"workers": 4}, suites="tcp,2", duration="30s")
+    assert argv == ["--workers", "4", "workflow", "--run-id", "demo", "--mgr", "192.0.2.20", "run",
+                    "--suites", "tcp,2", "--duration", "30s"], argv
+    assert api.masked(["connect", "--passwd", "secret"]) == ["connect", "--passwd", "***"]
+    try:
+        api.workflow_argv("demo", "create", proto="tcp", bogus=1)
+        raise AssertionError("an unknown option must be refused")
+    except ValueError as error:
+        assert "--bogus" in str(error)
+
+    with TemporaryDirectory() as directory, patch.object(tb, "RESULTS_DIR", directory), \
+            patch.object(scenario.Scenario, "manager", return_value=object()), \
+            patch.object(tb, "create_station", return_value=[port]) as stations, \
+            patch.object(tb, "list_clients", return_value=inventory), \
+            patch.object(tb, "create_traffic", side_effect=create), \
+            patch.object(tb.L3Test, "existing", return_value=endpoints), \
+            patch.object(tb.L4Test, "existing", return_value=endpoints), \
+            patch.object(tb.GenTest, "existing", return_value=endpoints), \
+            patch.object(tb, "result_file"), patch.object(tb, "sample_round", side_effect=sample), \
+            patch.object(tb, "PortReset", Resetter), \
+            patch.object(tb.rp, "reports", side_effect=report), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        wf = api.Workflow("api-batch", mgr="192.0.2.20")
+        made = wf.stations(num=1, ssid="Lab", security="wpa2", passwd="secret")
+        assert made["number"] == 1 and made["ports"] == [{"number": 1, "port": port, "name": "sta0000"}], made
+        assert "secret" not in " ".join(wf.last["argv"]) and stations.call_count == 1
+        assert wf.save_clients(names=["laptop"])["number"] == 2
+        tcp = wf.create("tcp", clients=[1, 2], upstream="1.1.eth2", download="1M")
+        assert tcp["number"] == 1 and tcp["client_sets"] == [1, 2] and sorted(tcp["ports"]) == sorted([port, laptop])
+        more = wf.suite("udp,tcp6", clients=1, upstream="1.1.eth2")
+        assert [(item["number"], item["test"]) for item in more] == [(2, "udp"), (3, "tcp6")]
+
+        later = api.Workflow("api-batch")  # a later script knows only the run ID
+        assert [item["number"] for item in later.client_sets()] == [1, 2]
+        assert later.client_sets()[1]["ports"][0]["name"] == "laptop"
+        assert [(item["number"], item["test"]) for item in later.suites()] == [(1, "tcp"), (2, "udp"), (3, "tcp6")]
+        assert later.suite_of("udp")["number"] == 2 and later.suite_of(1)["endpoints"]
+        assert all(not item["step"].startswith(("tcp", "udp")) for item in later.suites())  # no named step keys
+
+        done = later.run_rounds([{"suites": "tcp", "duration": "20s", "interval": 2},
+                                 {"suites": [2, "tcp6"], "select": [1], "duration": "20s"}])
+        assert [item["number"] for item in done] == [1, 2] and done[0]["success_pct"] == 100.0
+        assert [suite["number"] for suite in done[1]["suites"]] == [2, 3] and len(samples) == 2
+        assert later.suite_of("tcp")["rounds"] == [1] and Path(later.rounds()[0]["csv"]).exists()
+        try:
+            later.run("9", duration="20s")
+            raise AssertionError("an unknown suite number must raise WorkflowError")
+        except api.WorkflowError as error:
+            assert error.result["exit"] == 1
+        final = later.report([1, 2])
+        assert final["number"] == 1 and final["rounds"] == [1, 2] and Path(final["report"]).exists()
+        assert list(later.state()["steps"]) == ["set-1", "set-2", "suite-1", "suite-2", "suite-3", "round-1",
+                                                "round-2", "report-1"]
+        # The runnable example: every suite and every combination round, from its command line alone.
+        sys.path.insert(0, os.path.join(HERE, "examples"))
+        import workflow_api_example as example
+        argv = ["workflow_api_example.py", "--run-id", "example-batch", "--mgr", "192.0.2.20",
+                "--upstream", "1.1.eth2", "--existing", port, "--real", "laptop", "--duration", "20s",
+                "--reset_interval", "5",
+                "clients", "suites", "combinations", "report", "clients", "suites"]
+        with patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as out:
+            example.main()
+        log = out.getvalue()
+        assert "$ python3 lf_l3_l4_toolbox.py workflow --run-id example-batch" in log, log[:500]
+        assert "Client sets already saved" in log and "Suites already saved" in log
+        done = api.Workflow("example-batch")
+        assert [(item["number"], item["test"]) for item in done.suites()] == list(enumerate(
+            example.SUITES.split(","), 1))
+        assert len(done.rounds()) == len(example.ROUNDS) and done.reports()[0]["rounds"] == list(range(1, 7))
+        assert done.rounds()[-1]["port_reset_clients"] == 1 and len(done.rounds()[-1]["suites"]) == 9
+
+        def example_run(*flags):
+            with patch.object(sys, "argv", ["workflow_api_example.py", *flags]), redirect_stdout(StringIO()) as out:
+                example.main()
+            return out.getvalue()
+
+        # Single tests: --series = one round each, --parallel (default) = one round together, multicast = mcast.
+        example_run("--run-id", "example-batch", "--duration", "20s", "tcp", "udp", "multicast", "--series")
+        assert [[s["test"] for s in r["suites"]] for r in done.rounds()[-3:]] == [["tcp"], ["udp"], ["mcast"]]
+        example_run("--run-id", "example-batch", "--duration", "20s", "tcp", "udp", "multicast")
+        assert [s["test"] for s in done.rounds()[-1]["suites"]] == ["tcp", "udp", "mcast"]
+        log = example_run("--run-id", "example-batch", "--duration", "20s", "--reset_interval", "5", "udp",
+                          "--port_reset", "--reset_clients", "1,2", "info")
+        assert done.rounds()[-1]["port_reset_clients"] == 2 and "Client sets" in log
+        assert len(done.suites()) == 9  # nothing was created twice
+
+        # A fresh run ID: suites are created on demand, only for the tests named.
+        log = example_run("--run-id", "example-two", "--mgr", "192.0.2.20", "--upstream", "1.1.eth2",
+                          "--existing", port, "--duration", "20s", "clients", "ping", "http", "--parallel")
+        two = api.Workflow("example-two")
+        assert [s["test"] for s in two.suites()] == ["ping", "http"] and len(two.rounds()) == 1, log[-800:]
+        # --create_only: CXs of the named tests only, no round; a later call runs them.
+        example_run("--run-id", "example-two", "--upstream", "1.1.eth2", "udp", "multicast", "ping", "--create_only")
+        assert [s["test"] for s in two.suites()] == ["ping", "http", "udp", "mcast"] and len(two.rounds()) == 1
+        example_run("--run-id", "example-two", "--duration", "20s", "udp", "mcast", "--series")
+        assert [[s["test"] for s in r["suites"]] for r in two.rounds()[1:]] == [["udp"], ["mcast"]]
+        # Testcase settings and a second suite of saved tests (--again), then a round of chosen suite numbers.
+        log = example_run("--run-id", "example-two", "--upstream", "1.1.eth2", "--l3", "tcp download=20M multiconn=4",
+                          "--l4", "http url_rate=30 url='dl http://192.0.2.9/ /dev/null'", "--ping_dest", "192.0.2.1",
+                          "--clients", "1", "tcp", "http", "ping", "--again", "--create_only")
+        assert [(s["number"], s["test"]) for s in two.suites()][4:] == [(5, "tcp"), (6, "http"), (7, "ping")], log
+        for text in ("tcp download=20M multiconn=4", "http url_rate=30 url=", "--ping_dest 192.0.2.1", "--clients 1"):
+            assert text in log, (text, log[-1500:])
+        assert "download=5M" not in log  # the script's own tcp rate gave way to --l3
+        log = example_run("--run-id", "example-two", "--duration", "20s", "--suites", "5,6", "--select", "1",
+                          "--pass_pct", "90", "run")
+        assert [s["number"] for s in two.rounds()[-1]["suites"]] == [5, 6] and "--pass_pct 90" in log, log[-800:]
+        # No --run-id: clients starts a new run named by date and time, later calls continue the latest run.
+        log = example_run("--mgr", "192.0.2.20", "--upstream", "1.1.eth2", "--existing", port, "--duration", "20s",
+                          "clients", "ping")
+        new_id = log.split("Run ID: ", 1)[1].split()[0]
+        assert new_id.startswith("run-") and "(new run)" in log, log[:300]
+        log = example_run("--duration", "20s", "ping")
+        assert "Run ID: %s (latest run)" % new_id in log and len(api.Workflow(new_id).rounds()) == 2, log[:300]
+        log = example_run("--run-id", "example-two", "info")
+        assert "Run ID: example-two\n" in log and "Run ID: example-two" in example_run("info")
+        try:
+            example_run("--run-id", "example-two", "--l3", "ping count=3", "ping")
+            raise AssertionError("--l3 for a test without L3 settings must be refused")
+        except SystemExit as error:
+            assert "--l3 needs" in str(error)
+    return ("Workflow API + example script: numbered sets / suites / rounds, all combinations, testcase settings, "
+            "--again, run --suites, read back by run ID")
+
+
+def overall_report(rp):
+    """Known answers for the overall report: verdicts from each round's per-client rows (endpoints, port resets),
+    the multicast sender kept apart, per-test and per-client percentages, both CSVs and each round embedded."""
+    import tempfile
+    head = ["level", "client", "client name", "test", "endpoints", "pass", "result", "dl got Mbps", "rtt ms",
+            "rssi avg dBm"]
+    one = [["client", "1.1.sta0", "sta0", "qos", "4", "3", "FAIL", "2.0", "", ""],
+           ["client", "1.9.wlan0", "laptop", "qos", "4", "4", "PASS", "4.0", "", ""],
+           ["client", "1.1.eth3", "1.1.eth3", "mcast", "1", "1", "PASS", "1.0", "", ""],
+           ["endpoint", "1.1.eth3", "", "mcast-tx", "1", "1", "PASS", "", "", ""],
+           ["client-total", "1.1.sta0", "sta0", "", "", "", "", "", "", "-40"]]
+    two = [["client", "1.1.sta0", "sta0", "ping", "1", "1", "PASS", "", "10", ""],
+           ["client", "1.9.wlan0", "laptop", "ping", "1", "0", "FAIL", "", "30", ""],
+           ["client", "1.1.sta0", "sta0", "port_reset", "", "", "PASS", "", "", ""],
+           ["client-total", "1.1.sta0", "sta0", "", "", "", "", "", "", "-50"]]
+    with tempfile.TemporaryDirectory() as folder:
+        rounds = []
+        for number, table in enumerate((one, two), 1):
+            path = os.path.join(folder, "r%d_summary.csv" % number)
+            rp.write_csv(path, [dict(zip(head, row)) for row in table])
+            rounds.append({"label": "Round #%d" % number, "summary": path, "tests": "#%d" % number,
+                           "files": [("Report", "r%d/report.html" % number)]})
+        tests, clients = rp.overall_tables(rounds)
+        got = [(t["round"], t["test"], t["passed"], t["verdicts"], t["success %"]) for t in tests]
+        assert got == [("Round #1", "mcast", 1, 1, 100.0), ("Round #1", "qos", 7, 8, 87.5),
+                       ("Round #2", "ping", 1, 2, 50.0), ("Round #2", "port_reset", 1, 1, 100.0)], got
+        assert tests[1]["dl Mbps"] == 3.0 and tests[2]["rtt ms"] == 20.0
+        assert [c["role"] for c in clients if c["client"] == "1.1.eth3"] == ["multicast sender"]
+        assert {c["rssi avg dBm"] for c in clients if c["client"] == "1.1.sta0"} == {-40.0, -50.0}
+        frames = [("Round #1", "<!doctype html><title>one</title>"), ("Round #2", "<p>two</p>")]
+        page = open(rp.write_overall(folder, "Overall report · demo", "Run ID demo", rounds, frames)).read()
+        for text in ("Overall report · demo", "83.3%", "10 of 12 verdicts passed", ">2</div>", "multicast sender",
+                     "4 tests · + 1 multicast sender", "Port resets", "Full report per round", "&lt;p&gt;two",
+                     'href="r1/report.html"', '"colors": 8'):
+            assert text in page, text
+        for name in ("overall_by_test.csv", "overall_by_client.csv"):
+            assert len(rp.rows(os.path.join(folder, name))) == (4 if "test" in name else 6), name
+    return "%d tests, %d client rows, 83.3%% overall" % (len(tests), len(clients))
+
+
+def toolbox_steps(tb):
+    """examples/toolbox_steps.py with a fake LANforge: every step, --out_file / @file hand-off, --replace by exact
+    name, toolbox options passed to create, and del_stations refusing a real client's port."""
+    import tempfile
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+    sys.path.insert(0, os.path.join(HERE, "examples"))
+    import toolbox_steps as steps
+    calls = []
+    clients = [{"port": "1.1.sta0000", "kind": "virtual"}, {"port": "1.93.wlan0", "kind": "real"}]
+
+    def created(lf, args):
+        calls.append(("stations", args.num, args.radio, args.ssid, args.yes))
+        return ["1.1.sta0000"]
+
+    def traffic(lf, args, proto, ports, os_of):
+        calls.append(("create", proto, tuple(ports), args.upstream, args.download, args.upload, args.multicon))
+        return ["1_sta0000_udp_l3"]
+
+    def sampled(lf, args, names, csv_file, duration=None, watch=None):
+        calls.append(("monitor", tuple(names), csv_file, duration, tuple(watch or ())))
+
+    fakes = {"Realm": lambda *a: object(), "list_clients": lambda lf: clients, "create_station": created,
+             "create_traffic": traffic, "monitor": sampled,
+             "target_ports": lambda found, device_list: (device_list.split(","), {}),
+             "start_traffic": lambda lf, n: calls.append(("start", tuple(n))),
+             "stop_traffic": lambda lf, n: calls.append(("stop", tuple(n))),
+             "delete_traffic": lambda lf, n: calls.append(("delete", tuple(n)))}
+    with tempfile.TemporaryDirectory() as folder, patch.multiple(steps.tb, **fakes), \
+            patch.object(steps.tb.rp, "reports", lambda f: []), \
+            patch.object(steps.lf_create_station, "delete_traffic",
+                         lambda lf, ports: calls.append(("clean", tuple(ports))) or ([], [])), \
+            patch.object(steps.lf_create_station, "delete_stations",
+                         lambda lf, ports: calls.append(("rm", tuple(ports))) or True), \
+            redirect_stdout(StringIO()):
+        stations, cxs = os.path.join(folder, "stations.txt"), os.path.join(folder, "cxs.txt")
+        run = lambda *argv: steps.main(["--mgr", "192.0.2.20", *argv])  # noqa: E731
+        run("create_stations", "--radio", "1.1.wiphy3", "--num_stations", "1", "--ssid", "lab", "--passwd", "x",
+            "--replace", "--out_file", stations)
+        assert open(stations).read() == "1.1.sta0000\n" and calls[-1] == ("stations", 1, "1.1.wiphy3", "lab", True)
+        run("create_stations", "--radio", "1.1.wiphy3", "--ssid", "lab", "--passwd", "x", "--replace",
+            "--out_file", stations)  # --replace: the stations of the last time go first, by exact name
+        assert [c[0] for c in calls[-3:]] == ["clean", "rm", "stations"] and calls[-2] == ("rm", ("1.1.sta0000",))
+        run("create_cx", "--upstream", "1.1.eth2", "--stations", "@" + stations, "--traffic_type", "lf_udp",
+            "--rate_down", "10M", "--rate_up", "1M", "--multicon", "4", "--out_file", cxs)
+        assert calls[-1] == ("create", "udp", ("1.1.sta0000",), "1.1.eth2", "10M", "1M", 4), calls[-1]
+        assert open(cxs).read() == "1_sta0000_udp_l3\n"
+        run("start_cx", "--cx", "@" + cxs)
+        run("monitor", "--cx", "@" + cxs, "--stations", "@" + stations, "--duration", "20", "--csv_dir",
+            os.path.join(folder, "out"), "--tag", "run1")
+        assert calls[-1] == ("monitor", ("1_sta0000_udp_l3",), os.path.join(folder, "out", "run1.csv"), "20s",
+                             ("1.1.sta0000",)), calls[-1]
+        run("stop_cx", "--cx", "@" + cxs)
+        run("del_cx", "--cx", "@" + cxs)
+        assert [c[0] for c in calls[-5:]] == ["start", "monitor", "stop", "stop", "delete"], calls[-5:]
+        run("del_stations", "--stations", "@" + stations)
+        assert calls[-2:] == [("clean", ("1.1.sta0000",)), ("rm", ("1.1.sta0000",))]
+        for argv, text in ((("del_stations", "--stations", "1.93.wlan0"), "Not virtual stations"),
+                           (("start_cx", "--cx", "a", "--multicon", "4"), "Unknown option")):
+            try:
+                run(*argv)
+                raise AssertionError("must be refused: %s" % (argv,))
+            except SystemExit as error:
+                assert text in str(error), error
+        assert not any(c[0] == "rm" and "1.93.wlan0" in c[1] for c in calls)
+    return "create_stations / create_cx / start / monitor / stop / del_cx / del_stations, @file and --out_file"
+
+
 def main():
     p = argparse.ArgumentParser(description="Check the toolbox folder works where it is", epilog=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -368,6 +1059,11 @@ def main():
         check("port reset (fake LANforge)", lambda: port_reset(mods["lf_l3_l4_toolbox"]))
         check("generic tab: ping / generic", lambda: generic(mods["lf_l3_l4_toolbox"]))
         check("suites API (lf_l3_l4_suites)", lambda: suites_api(mods["lf_l3_l4_suites"], mods["lf_l3_l4_toolbox"]))
+        check("station pre-cleanup (fake LANforge)", lambda: station_cleanup(mods["lf_l3_l4_toolbox"]))
+        check("staged scenario (fake LANforge)", lambda: scenario_workflow(mods["lf_l3_l4_toolbox"]))
+        check("workflow Python API (fake LANforge)", lambda: workflow_api(mods["lf_l3_l4_toolbox"]))
+        check("overall report on fixed data", lambda: overall_report(mods["lf_l3_l4_report"]))
+        check("step script (fake LANforge)", lambda: toolbox_steps(mods["lf_l3_l4_toolbox"]))
         if args.mgr:
             live(mods["lf_l3_l4_toolbox"], mods["lf_create_station"], args.mgr)
     if args.robot_ip:

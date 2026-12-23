@@ -1,0 +1,93 @@
+{
+  "manager": "192.168.245.117",
+  "steps": [
+    {
+      "id": "named-real-clients",
+      "action": "clients",
+      "names": ["lin-16", "vivo23"],
+      "configure": {
+        "args": [
+          "--ssid", "Testing_wpa2", "--security", "wpa2",
+          "--passwd", {"password_env": "TOOLBOX_WIFI_PASSWORD"},
+          "--server_ip", "172.16.0.1", "--timeout", "120"
+        ]
+      }
+    },
+    {
+      "id": "clients",
+      "action": "stations",
+      "args": [
+        "--num", "4", "--radio", "ask", "--ssid", "Testing_wpa2", "--security", "wpa2",
+        "--passwd", {"password_env": "TOOLBOX_WIFI_PASSWORD"}
+      ]
+    },
+    {
+      "id": "tcp-cx",
+      "action": "create",
+      "clients": ["clients", "named-real-clients"],
+      "args": ["--proto", "tcp", "--upstream", "1.1.eth2", "--download", "5M", "--upload", "1M"]
+    },
+    {
+      "id": "udp-cx",
+      "action": "create",
+      "clients": "clients",
+      "args": ["--proto", "udp", "--upstream", "1.1.eth2", "--download", "2M", "--upload", "1M"]
+    },
+    {
+      "id": "qos-cx",
+      "action": "create",
+      "clients": "clients",
+      "select": [1, 2],
+      "args": ["--proto", "qos", "--upstream", "1.1.eth2", "--download", "2M", "--upload", "500K", "--tos", "VO,VI,BE,BK"]
+    },
+    {
+      "id": "multicast-endpoints",
+      "action": "create",
+      "clients": "clients",
+      "args": ["--proto", "mcast", "--upstream", "1.1.eth2", "--mcast_group", "224.9.9.9", "--mcast_rate", "1M"]
+    },
+    {
+      "id": "http-cx",
+      "action": "create",
+      "clients": "named-real-clients",
+      "args": ["--proto", "http", "--upstream", "1.1.eth2", "--url_rate", "120"]
+    },
+    {
+      "id": "ftp-cx",
+      "action": "create",
+      "clients": "clients",
+      "select": [3, 4],
+      "args": ["--proto", "ftp", "--upstream", "1.1.eth2", "--url_rate", "60"]
+    },
+    {
+      "id": "ping-cx",
+      "action": "create",
+      "clients": ["clients", "named-real-clients"],
+      "args": ["--proto", "ping", "--upstream", "1.1.eth2"]
+    },
+    {
+      "id": "mixed-traffic-with-ping",
+      "action": "run",
+      "cx": ["tcp-cx", "udp-cx", "qos-cx", "multicast-endpoints", "http-cx", "ftp-cx", "ping-cx"],
+      "args": ["--duration", "60s", "--interval", "2"]
+    },
+    {
+      "id": "traffic-with-port-resets",
+      "action": "run",
+      "cx": ["tcp-cx", "udp-cx", "ping-cx"],
+      "select": [1, 2],
+      "port_reset": {
+        "select": [2],
+        "count": 2,
+        "interval": 15,
+        "timeout": 20
+      },
+      "args": ["--duration", "90s", "--interval", "1"]
+    },
+    {
+      "id": "final-report",
+      "action": "report",
+      "runs": ["mixed-traffic-with-ping", "traffic-with-port-resets"]
+    }
+  ]
+}

@@ -96,6 +96,53 @@ Enterprise identity, key, and certificate fields are unset until supplied. For f
 - `--no_probe` — Skip extended probe statistics. Off by default. Extended probe collection is currently disabled.
 - `--no_report` — Skip HTML reports. Off by default.
 
+## CSV data collection
+
+The Toolbox samples during the monitoring window. By default it aims for one sample per second and writes buffered rows about every 60 seconds and at the end. The actual spacing can be longer when a LANforge statistics query takes longer than the sampling interval. Use the `timestamp` column to check the spacing.
+
+| CSV | What it records |
+| --- | --- |
+| `<stem>.csv` | Combined samples, normally one row per client and timestamp. `client` is the LANforge port ID and `client name` is the display label. Traffic fields are prefixed by test, such as `tcp.l3.*` for endpoint throughput and `http.l4.*` for URL and transfer counters. `port.*` fields include SSID, BSSID (`port.ap`), IP, channel, signal, and Wi-Fi retries when LANforge supplies them. Some managers also return `port.key/phrase`. |
+| `<stem>_by_test/<suite>.csv` and `<stem>_by_client/<client>.csv` | Separate sample files for each test or client. Enabled by default. Use `--no_detailed_csv` to skip these split files. |
+| `<stem>_summary.csv` | Calculated results such as measured rates, success percentages, and the basis for each verdict. |
+| `<stem>_monitor_log.csv` and `<stem>_faults.csv` | Sampling events and warnings. The faults file appears when expected endpoints are missing from LANforge statistics and records occurrences and recovery. |
+| `<stem>_wifi_msgs.csv` | Wi-Fi messages supplied by LANforge during monitoring. This can include Android logcat lines forwarded to LANforge. The file appears when messages are collected. Collection is enabled by default. |
+| `<stem>_ping.csv` and `<stem>_port_reset.csv` | Ping reply timing and counters, or one row per recorded port reset with reconnect timing. These files depend on the tests selected and the data available. |
+
+For a custom CSV path, set `--csv` to a filename with its directory. Use `--interval` to change the sampling cadence and `--flush` to change how often buffered CSV rows are written. Set `--flush 0` to disable periodic writes and flush at the end. Use `--no_wifi_msgs` to skip the Wi-Fi message feed.
+
+```bash
+python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 suite tcp,ping \
+  --device_list 1.1.open0 --upstream 1.1.eth2 --duration 30s \
+  --interval 2 --flush 10 --csv ./results/csv-collection/samples.csv --post_cleanup_cx
+```
+
+This example targets one sample every two seconds and writes buffered rows about every ten seconds. The `Results:` line shows the CSV path. The automatic HTML report and available diagnostic files are saved in the same directory. [Rebuild a report from saved CSVs](#rebuild-a-report-from-saved-csvs) · [Run a suite interactively](../../README.md#run-a-suite-interactively)
+
+## Rebuild a report from saved CSVs
+
+From the Toolbox directory, pass the folder containing the saved run files to `lf_l3_l4_report.py`. Keep each combined sample CSV and its matching `<stem>_run.json` together, along with any diagnostic CSVs. The script finds the runs directly inside that folder using their `_run.json` files and rebuilds their summary CSVs and `report.html` there. It reads the saved data without connecting to LANforge or rerunning traffic.
+
+```bash
+python3 lf_l3_l4_report.py ./results/csv-collection
+```
+
+To recalculate the summary for a single sample CSV, pass its file path. The HTML report is still written in the CSV's folder.
+
+```bash
+python3 lf_l3_l4_report.py ./results/csv-collection/samples.csv --pass_pct 90 --no_detailed_csv
+```
+
+| Argument | Description | Default |
+| --- | --- | --- |
+| `--pass_pct` | Re-score using this success threshold as a percentage. | Saved run threshold, or `80` if unavailable |
+| `--no_detailed_csv` | Skip rebuilding the per-test and per-client sample CSVs. | Rebuild the split CSVs |
+| `--no_report` | Skip HTML generation when rebuilding the CSV output. | Rebuild `report.html` |
+| `--floorplan_json` | Use a saved floor plan for a robot roaming report. | Plot the robot track on a grid |
+| `--debug` | Show detailed report calculations. | Off |
+
+Open the path shown on the terminal's `report:` line. The script can exit with code `1` even when it writes the report, such as when a measured result falls below the threshold.
+
 ## Expected outputs
 
 The CLI prints the sample CSV path on its `Results:` line and the generated HTML path on its `report:` line. By default the files are under `l3_l4_toolbox_results/` in a timestamped folder. Suite runs log client selection, sampling progress, and the final counts as `Run complete with N passed and M failed`. A completed suite returns exit code `0` when all recorded results meet the threshold and `1` when a recorded result fails. Check the log for skipped tests, missing clients, or setup errors.

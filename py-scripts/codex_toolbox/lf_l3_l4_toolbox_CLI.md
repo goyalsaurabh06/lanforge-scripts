@@ -6,6 +6,12 @@ Run Toolbox commands from `lanforge-scripts/py-scripts/codex_toolbox/` or call t
 
 ## Quick start
 
+Use `python3 lf_l3_l4_toolbox.py interactive` for numbered suite selection, example inputs and a review of editable defaults. The confirmed plan uses the standard suite runner. [Interactive suite walkthrough](README.md#run-a-suite-interactively)
+
+Use `python3 lf_l3_l4_toolbox.py workflow --run-id ID suite tcp,udp` with the usual client and traffic options to create saved suites. Start them with `run tcp,udp` and your sampling options. Use `suites` to list IDs and numbers, or `run --suites 1,3` to select by number. The run ID links all the artifacts. [CLI workflow walkthrough](README.md#run-staged-traffic-from-the-cli)
+
+Use `python3 lf_l3_l4_toolbox.py scenario PLAN.json --output DIRECTORY` when you want to start from a saved plan. `--through ID` runs through a stage boundary, and `--step ID` triggers the next named step, including a manual report. [Staged scenario walkthrough](README.md#run-a-staged-json-scenario)
+
 1. Use existing connected clients with `--device_list`, a named group with `--group_name`, or create virtual stations with `stations` or `--num`.
 2. Choose the test suites and the upstream port. Parallel execution runs the suites together. Series execution runs each suite for the full duration and writes a separate sample CSV for each.
 3. Read the progress log as it moves through client setup, endpoint creation, traffic start, sampling, traffic stop, verdicts, and optional cleanup. The log prints the results path before the run starts.
@@ -120,6 +126,20 @@ endpoints and each port-reset step go out from a pool of workers at the same tim
 free)` whenever it changes. A step started inside another one runs in its worker (threads never multiply). Steps keep
 their order: every client is created / configured and has an IP before any traffic CX is made (`Clients ready: N`).
 41 clients x 12 suites: endpoints made in ~80 s (one after another it was ~7 min).
+
+**Station pre-cleanup.** Add `--pre_cleanup` or `--precleanup` to `stations`, `workflow … stations`, or
+`lf_create_station.py create` to remove virtual stations and their traffic on the radios selected by `--radio`.
+With `--confirm`, review the deletion list and the creation plan before the command changes the manager.
+
+```bash
+python3 lf_l3_l4_toolbox.py --mgr 10.28.3.103 stations \
+  --num 4 --radio 1.1.wiphy0 --ssid Robot_Testing --security wpa2 \
+  --passwd "$wifi_password" --precleanup --confirm
+```
+
+Use `workflow … clients --available` to query available real and virtual clients. Use `workflow … connect` to join
+selected clients to Wi-Fi and save their ports for suite creation. On `connect`, `--precleanup` removes traffic
+attached to the selected ports before configuring Wi-Fi. [Discover and configure workflow clients](README.md#discover-and-configure-workflow-clients)
 
 **Concurrent monitoring (`--multithread`).** Layer 3, Layer 4, Generic, and Port Manager bulk requests already
 run concurrently. Add `--multithread` to also send `/wifi-msgs` on its own worker as part of the same sampling cycle.
@@ -1037,6 +1057,7 @@ Generated from the argument parsers (`gen_cli_ref.py`).
 | `--prefix` | sta | str |  | station name prefix (default sta) -> <prefix>NNNN |
 | `--start` | auto | auto or int |  | automatically choose first unused numbers, or set the lowest permitted number |
 | `--mode` | 0 | int |  | add_sta mode: 0 auto, 1 a, 2 b, 3 g, 5 abgn, 8 abgnAC, 12 abgnAX, 13 bgnAX ... |
+| `--pre_cleanup`, `--precleanup` | off | flag |  | remove existing virtual stations and their traffic on the selected radios before creating |
 | `--yes` | on | flag |  | accept the radio plan automatically (default) |
 | `--confirm` | off | flag |  | ask before accepting the radio plan |
 | `--ssid` |  | str | yes | network name (case-sensitive) |
@@ -1685,6 +1706,7 @@ Generated from the argument parsers (`gen_cli_ref.py`).
 | `--prefix` | sta | str |  | station name prefix (default sta) -> <prefix>NNNN |
 | `--start` | auto | auto or int |  | automatically choose first unused numbers, or set the lowest permitted number |
 | `--mode` | 0 | int |  | add_sta mode: 0 auto, 1 a, 2 b, 3 g, 5 abgn, 8 abgnAC, 12 abgnAX, 13 bgnAX ... |
+| `--pre_cleanup`, `--precleanup` | off | flag |  | remove existing virtual stations and their traffic on the selected radios before creating |
 | `--yes` | on | flag |  | accept the radio plan automatically (default) |
 | `--confirm` | off | flag |  | ask before accepting the radio plan |
 | `--ssid` |  | str | yes | network name (case-sensitive) |

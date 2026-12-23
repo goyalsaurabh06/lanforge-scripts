@@ -1,0 +1,257 @@
+{
+  // LANforge manager IP for this scenario.
+  "manager": "192.168.245.117",
+  // Steps execute in order. An id names a step so later steps can reuse its saved results.
+  "steps": [
+    {
+      // Save the new virtual station ports under this step ID for later traffic steps.
+      "id": "clients",
+      // Create virtual Wi-Fi stations.
+      "action": "stations",
+      // Options passed to the stations command.
+      "args": [
+        // Create four stations.
+        "--num",
+        "4",
+        // Use wiphy0 on LANforge shelf 1, resource 1.
+        "--radio",
+        "1.1.wiphy0"
+      ],
+      // Join the virtual stations using the same saved Wi-Fi profile as the real devices.
+      "profile": "mixed-wifi"
+    },
+    {
+      // Save the existing client ports under this step ID for TCP, HTTP, and ping.
+      "id": "named-real-clients",
+      // Find and save existing clients.
+      "action": "clients",
+      // To use a saved group, comment out the names line and uncomment the group line.
+      // "group": "mixed-real",
+      // Select the laptop and Android phone by their exact LANforge device names.
+      "names": ["lin-16", "vivo23"],
+      // Join those devices to Wi-Fi before saving their ports.
+      "configure": {
+        // Read the SSID, security mode, and password from the saved mixed-wifi profile.
+        "profile": "mixed-wifi",
+        // Extra options passed to the real-device connect command. Each flag and value is a separate string.
+        "args": [
+          // 172.16.0.1 is the LANforge address the Android WE-CAN app reports to.
+          "--server_ip",
+          "172.16.0.1",
+          // Wait up to 120 seconds for the configured devices to get IP addresses.
+          "--timeout",
+          "120"
+        ]
+      }
+    },
+    {
+      // Save the TCP endpoints as tcp-cx for both run steps.
+      "id": "tcp-cx",
+      // Create and save traffic endpoints without starting them.
+      "action": "create",
+      // Use the saved ports from both the virtual-station and real-client steps.
+      "clients": [
+        "clients",
+        "named-real-clients"
+      ],
+      // Options passed to the create command.
+      "args": [
+        // Use TCP for this endpoint set.
+        "--proto",
+        "tcp",
+        // Use Ethernet port eth2 on shelf 1, resource 1 as the upstream endpoint.
+        "--upstream",
+        "1.1.eth2",
+        // Set a download target of 5 Mbps per client.
+        "--download",
+        "5M",
+        // Set an upload target of 1 Mbps per client.
+        "--upload",
+        "1M"
+      ]
+    },
+    {
+      // Save the UDP endpoints as udp-cx for both run steps.
+      "id": "udp-cx",
+      "action": "create",
+      // Use the ports saved by the virtual-station step.
+      "clients": "clients",
+      "args": [
+        // Use UDP for this endpoint set.
+        "--proto",
+        "udp",
+        "--upstream",
+        "1.1.eth2",
+        // Set a download target of 2 Mbps per client.
+        "--download",
+        "2M",
+        "--upload",
+        "1M"
+      ]
+    },
+    {
+      // Save the QoS endpoints as qos-cx for the first run.
+      "id": "qos-cx",
+      "action": "create",
+      "clients": "clients",
+      // Prompt at the terminal for which virtual stations to use. Enter 1,2 to pick the first two.
+      "select": "ask",
+      "args": [
+        // Use UDP endpoints with distinct Wi-Fi traffic priorities.
+        "--proto",
+        "qos",
+        "--upstream",
+        "1.1.eth2",
+        "--download",
+        "2M",
+        // Set an upload target of 500 kbps per client across its QoS endpoints.
+        "--upload",
+        "500K",
+        // Create a QoS endpoint for each class: voice, video, best effort, and background.
+        "--tos",
+        "VO,VI,BE,BK"
+      ]
+    },
+    {
+      // Save the multicast sender and receivers for the first run.
+      "id": "multicast-endpoints",
+      "action": "create",
+      "clients": "clients",
+      "args": [
+        // Create a multicast sender on the upstream port and a receiver on each selected station.
+        "--proto",
+        "mcast",
+        "--upstream",
+        "1.1.eth2",
+        // Send to IPv4 multicast group 224.9.9.9, which the receivers join.
+        "--mcast_group",
+        "224.9.9.9",
+        // Set the multicast sender's rate to 1 Mbps.
+        "--mcast_rate",
+        "1M"
+      ]
+    },
+    {
+      // Save the HTTP endpoints as http-cx for the first run.
+      "id": "http-cx",
+      "action": "create",
+      // Use the ports saved by the existing-client step.
+      "clients": "named-real-clients",
+      "args": [
+        // Run HTTP requests from those clients.
+        "--proto",
+        "http",
+        // Use the upstream port's IP to build the default HTTP or FTP URL.
+        "--upstream",
+        "1.1.eth2",
+        // Set the HTTP request rate to 120 URLs per 10 minutes per endpoint.
+        "--url_rate",
+        "120"
+      ]
+    },
+    {
+      // Save the FTP endpoints as ftp-cx for the first run.
+      "id": "ftp-cx",
+      "action": "create",
+      "clients": "clients",
+      // Use the third and fourth virtual stations. Positions start at 1.
+      "select": [
+        3,
+        4
+      ],
+      "args": [
+        // Run FTP transfers from those stations.
+        "--proto",
+        "ftp",
+        "--upstream",
+        "1.1.eth2",
+        // Set the FTP request rate to 60 URLs per 10 minutes per endpoint.
+        "--url_rate",
+        "60"
+      ]
+    },
+    {
+      // Save the ping endpoints as ping-cx for both run steps.
+      "id": "ping-cx",
+      "action": "create",
+      "clients": [
+        "clients",
+        "named-real-clients"
+      ],
+      "args": [
+        // Use the clients' ping results to measure reachability and packet loss.
+        "--proto",
+        "ping",
+        // Use the IP on 1.1.eth2 as the ping destination.
+        "--upstream",
+        "1.1.eth2"
+      ]
+    },
+    {
+      // Save the initial mixed-traffic run under this ID for the final report.
+      "id": "mixed-traffic-with-ping",
+      // Start the saved endpoints, collect samples, and stop traffic at the end.
+      "action": "run",
+      // Run every traffic profile created earlier. For a subset, list the create step IDs.
+      "cx": "all",
+      // For a fixed start, add start_at with an ISO 8601 timestamp and timezone offset.
+      // Options passed to the test command.
+      "args": [
+        // Run for 60 seconds.
+        "--duration",
+        "60s",
+        // Request a traffic sample every 2 seconds.
+        "--interval",
+        "2"
+      ]
+    },
+    {
+      // Save the traffic run with port resets under this ID for the final report.
+      "id": "traffic-with-port-resets",
+      "action": "run",
+      // Wait 30 seconds after the previous round finishes.
+      "delay": 30,
+      // Reuse the saved TCP, UDP, and ping endpoints.
+      "cx": [
+        "tcp-cx",
+        "udp-cx",
+        "ping-cx"
+      ],
+      // Run traffic on the first two clients in the merged endpoint list, both virtual stations.
+      "select": [
+        1,
+        2
+      ],
+      // Reset a selected client while traffic is running and record its reconnect times.
+      "port_reset": {
+        // Reset the second client from this run's selection.
+        "select": [
+          2
+        ],
+        // Schedule up to two reset attempts within the run.
+        "count": 2,
+        // Wait 15 seconds before each attempt, including the first.
+        "interval": 15,
+        // Wait up to 20 seconds for the client to reconnect after each reset.
+        "timeout": 20
+      },
+      "args": [
+        // Run for 90 seconds.
+        "--duration",
+        "90s",
+        // Request a traffic sample every second.
+        "--interval",
+        "1"
+      ]
+    },
+    {
+      // Name the final reporting step.
+      "id": "final-report",
+      // Generate HTML reports and a combined summary CSV.
+      "action": "report",
+      // Run this step explicitly with --step final-report. It includes all completed rounds.
+      // Add more create or run steps before this one when more combinations are needed.
+      "manual": true
+    }
+  ]
+}

@@ -14,7 +14,7 @@ See [Test House setup](../test-house.md) for the hardware shared by the individu
 
 ## Client creation and configuration
 
-- [Create a virtual station](../clients-and-groups.md#find-clients-and-create-stations) · [Fill available station slots](../clients-and-groups.md#run-at-maximum-client-count) · [Replace existing virtual stations](../clients-and-groups.md#replace-virtual-stations)
+- [Create a virtual station](../clients-and-groups.md#find-clients-and-create-stations) · [Choose a specific radio and station count](../../README.md#create-clients-on-a-specific-radio) · [Fill available station slots](../clients-and-groups.md#run-at-maximum-client-count) · [Replace existing virtual stations](../clients-and-groups.md#replace-virtual-stations)
 - [Configure existing clients](../clients-and-groups.md#configure-existing-clients) · [Configure real laptops and phones](../clients-and-groups.md#configure-real-devices-by-name) · [Configure Enterprise Wi-Fi](../clients-and-groups.md#configure-enterprise-wi-fi)
 - [Create a group](../clients-and-groups.md#create-a-group) · [Create a Wi-Fi profile](../clients-and-groups.md#create-a-wi-fi-profile) · [Use a saved group and profile](../clients-and-groups.md#use-a-saved-group-and-profile)
 

@@ -96,7 +96,7 @@ class Monitor:
         self.query_total, self.query_count = {}, {}
         self.events = []
         self.event_cols = []
-        self.partial = 0  # samples skipped in a row because endpoints were missing from the stats
+        self.missing_logged = set()  # endpoints missing from the stats at the last warning (left out of samples)
         self.unavailable = set()  # layers LANforge refuses to report (hidden GUI tab)
         self.pings, self.ping_cols, self.ping_seen = [], [], {}  # every ping once -> <csv stem>_ping.csv
         # WiFi messages (debugging): every one of the run's clients once -> <csv stem>_wifi_msgs.csv
@@ -226,18 +226,22 @@ class Monitor:
             if name not in stats and kind not in self.unavailable:
                 missing.append(name)
         self.record_missing_endpoints(missing, ts)
-        if missing and self.partial < 3:  # LANforge answered for only some endpoints: no false 0 bps, try again
-            self.partial += 1
-            self.log_event(logging.WARNING, "Sample skipped: %d endpoints missing from the stats, %d in a row; "
-                           "client and traffic details are in %s", len(missing), self.partial, self.fault_csv)
-            return []
-        self.partial = 0
+        # A missing endpoint has no data this second (not 0 bps): only its own row is left out, every other
+        # endpoint and client keeps its sample. One missing endpoint no longer throws the whole sample away.
+        missing_now = set(missing)
+        if missing_now and missing_now != self.missing_logged:  # log when the set changes, not every second
+            self.log_event(logging.WARNING, "%d endpoint(s) missing from the stats: left out of the samples, the "
+                           "other %d kept; client and traffic details are in %s", len(missing_now),
+                           len(self.name_kinds) - len(missing_now), self.fault_csv)
+        self.missing_logged = missing_now
         # extended Port Manager (probe) stats are not collected for now (user, 2026-11-17); to bring them back,
         # uncomment this line and the ("probe", ...) entry below
         # probes = self.probes() if self.probe else {}
         rows = []
         # Each row holds the client's Port Manager fields and, for traffic, the endpoint's layer fields.
         for name, kind, test, port in self.sample_sources:
+            if name in missing_now:
+                continue
             row = {"timestamp": ts, "group": self.groups.get(port, ""), "test": test, "endpoint": name, "port": port,
                    "client name": self.client_names.get(port, port or name)}
             skip = self.SKIP_FIELDS.get(kind, ())
@@ -394,6 +398,7 @@ class Monitor:
     def run(self, duration=None, stop=None, on_sample=None):
         """Sample until `duration` (None = Ctrl+C) or the `stop` event; RAM holds at most one flush period. A failed
         sample saves what was collected and moves on."""
+        self.interrupted = False
         end = time.time() + self.duration_seconds(duration) if duration else None
         self.log_event(logging.INFO, "Monitoring %d endpoints and %d port reset clients every %g s into %s",
                        len(self.pmap), len(self.watch), self.interval, self.csv)
@@ -430,6 +435,7 @@ class Monitor:
                     last_save = time.time()
                 time.sleep(max(0, self.interval - elapsed))
         except KeyboardInterrupt:
+            self.interrupted = True
             self.log_event(logging.INFO, "Monitor stopped by keyboard interrupt")
         finally:
             self.poll_wifi()  # the last messages (e.g. the disconnects at the end)

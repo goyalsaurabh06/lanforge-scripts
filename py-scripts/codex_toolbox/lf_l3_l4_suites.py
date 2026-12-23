@@ -98,33 +98,41 @@ def _options(parser):
     return out
 
 
-def command_line(script, path, mgr, mgr_port=8080, positional=(), **options):
-    """The command line of `script` ("toolbox" | "stations") for a command path and keyword options."""
-    parser = (tb if script == "toolbox" else cs).build_parser()
-    top, cmd = _options(parser), _options(_subparser(parser, path))
-    head, tail = ["--mgr", str(mgr), "--mgr_port", str(mgr_port)], list(path) + [str(p) for p in positional if p]
+def option_argv(parser, options, label):
+    """Keyword options -> the argv of one (sub)parser, checked against that parser's options. `label` names the
+    command in the error, e.g. "lf_l3_l4_toolbox.py workflow run"."""
+    known, argv = _options(parser), []
     for key, value in options.items():
-        action = (top if key in GLOBAL_OPTIONS else cmd).get(key)
+        action = known.get(key)
         if action is None:
-            raise ValueError("%s %s has no option --%s; it has: %s" % (
-                "lf_l3_l4_toolbox.py" if script == "toolbox" else "lf_create_station.py", " ".join(path), key,
-                ", ".join(sorted({o for a in cmd.values() for o in a.option_strings if o.startswith("--")}))))
-        where = head if key in GLOBAL_OPTIONS else tail
+            raise ValueError("%s has no option --%s; it has: %s" % (label, key, ", ".join(sorted(
+                {o for a in known.values() for o in a.option_strings if o.startswith("--")}))))
         opt = "--" + key if "--" + key in action.option_strings else action.option_strings[0]  # as the caller named it
         if value is None or value is False:
             continue
         if value is True or isinstance(action, (argparse._StoreTrueAction, argparse._StoreConstAction)):
-            where.append(opt)
+            argv.append(opt)
             continue
         if isinstance(value, dict):  # --l3 / --l4 / --gen: one "SUITE key=value ..." per suite
             value = [" ".join([suite] + ["%s=%s" % (k, ",".join(map(str, v)) if isinstance(v, (list, tuple)) else v)
                                          for k, v in settings.items()]) for suite, settings in value.items()]
         if isinstance(value, (list, tuple)) and isinstance(action, argparse._AppendAction):
             for v in value:
-                where += [opt, str(v)]
+                argv += [opt, str(v)]
         else:
-            where += [opt, ",".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)]
-    return head + tail
+            argv += [opt, ",".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)]
+    return argv
+
+
+def command_line(script, path, mgr, mgr_port=8080, positional=(), **options):
+    """The command line of `script` ("toolbox" | "stations") for a command path and keyword options."""
+    parser = (tb if script == "toolbox" else cs).build_parser()
+    label = "%s %s" % ("lf_l3_l4_toolbox.py" if script == "toolbox" else "lf_create_station.py", " ".join(path))
+    top = {k: v for k, v in options.items() if k in GLOBAL_OPTIONS}
+    cmd = {k: v for k, v in options.items() if k not in GLOBAL_OPTIONS}
+    head = ["--mgr", str(mgr), "--mgr_port", str(mgr_port)] + option_argv(parser, top, label)
+    tail = list(path) + [str(p) for p in positional if p]
+    return head + tail + option_argv(_subparser(parser, path), cmd, label)
 
 
 def argv_for(names, mgr, clients="all", upstream=None, duration="60s", mgr_port=8080, **options):
@@ -169,7 +177,11 @@ def _execute(script, argv):
         root.setLevel(logging.INFO)
     code, error = 1, None
     try:
-        if script == "toolbox":
+        if script == "toolbox" and args.cmd in ("workflow", "scenario"):  # own folder, checkpoint and log
+            import toolbox_scenario
+            run = toolbox_scenario.run_workflow if args.cmd == "workflow" else toolbox_scenario.run_scenario
+            code = run(tb, args)
+        elif script == "toolbox":
             tb.setup(args, argv)
             code = tb.execute(args) or 0
         else:
@@ -842,6 +854,8 @@ def create_stations(mgr, mgr_port=8080, **options):
             start= (default auto)        station numbering (default auto: choose the first unused number); or a lowest
                 number
             mode= (default 0)            add_sta mode: 0 auto, 1 a, 2 b, 3 g, 5 abgn, 8 abgnAC, 12 abgnAX, 13 bgnAX ...
+            pre_cleanup= (True)          remove existing virtual stations and their traffic on the selected radios
+                before creating
             yes= (True)                  accept the radio plan automatically (default)
             confirm= (True)              ask before accepting the radio plan
             ssid=                        network name (case-sensitive)

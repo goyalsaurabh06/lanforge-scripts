@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="LANforge Toolbox test cases, command examples, option defaults, and Test House workflows.">
-  <title>Toolbox CLI Guide</title>
+  <title><!-- GUIDE_TITLE --></title>
   <style>
     :root {
       color-scheme: light;
@@ -161,7 +161,7 @@
   <a class="skip-link" href="#content">Skip to reference</a>
   <header class="masthead">
     <div class="masthead-inner">
-      <h1><a href="#overview">Toolbox CLI Guide</a></h1>
+      <h1><a href="#<!-- GUIDE_HOME -->"><!-- GUIDE_TITLE --></a></h1>
       <form class="search" role="search" hidden>
         <label class="visually-hidden" for="search-input">Search the CLI guide</label>
         <input id="search-input" type="search" placeholder="Search test cases or flags" autocomplete="off"
@@ -190,6 +190,7 @@
   <script>
     document.documentElement.classList.add("has-js");
     const pages = [...document.querySelectorAll(".reference-page")];
+    const guideTitle = document.title;
     const navigation = document.getElementById("guide-navigation");
     const navLinks = [...navigation.querySelectorAll("a")];
     const menuToggle = document.querySelector(".menu-toggle");
@@ -222,8 +223,7 @@
           link.removeAttribute("aria-current");
         }
       }
-      document.title = page.id === "overview"
-        ? "Toolbox CLI Guide" : page.dataset.label + " | Toolbox CLI Guide";
+      document.title = page === pages[0] ? guideTitle : page.dataset.label + " | " + guideTitle;
       if (target && target !== page && page.contains(target)) target.scrollIntoView();
       else window.scrollTo(0, 0);
     }

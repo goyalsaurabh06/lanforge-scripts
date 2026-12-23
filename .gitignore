@@ -169,3 +169,8 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# LANforge toolbox test reports/results (generated output); .md files stay tracked
+**/l3_l4_toolbox_results/**
+!**/l3_l4_toolbox_results/**/
+!**/l3_l4_toolbox_results/**/*.md

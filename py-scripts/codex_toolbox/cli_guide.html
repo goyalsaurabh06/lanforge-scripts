@@ -182,8 +182,18 @@
 <div class="nav-group"><h2>Get started</h2><ul><li><a href="#overview">Quick start</a></li>
 <li><a href="#overview-setup-for-your-first-test">Setup for your first test</a></li>
 <li><a href="#overview-run-your-first-test">Run your first test</a></li>
+<li><a href="#overview-run-a-suite-interactively">Run a suite interactively</a></li>
+<li><a href="#overview-create-clients-on-a-specific-radio">Create clients on a specific radio</a></li>
+<li><a href="#overview-run-staged-traffic-from-the-cli">Run staged traffic from the CLI</a></li>
+<li><a href="#overview-discover-and-configure-workflow-clients">Discover and configure workflow clients</a></li>
+<li><a href="#overview-create-cxs-and-run-by-testcase-name">Create CXs and run by testcase name</a></li>
+<li><a href="#overview-run-other-suites-in-a-workflow">Run other suites in a workflow</a></li>
+<li><a href="#overview-run-a-staged-json-scenario">Run a staged JSON scenario</a></li>
 <li><a href="#overview-choose-where-results-are-saved">Choose where results are saved</a></li>
 <li><a href="#overview-choose-and-configure-clients">Choose and configure clients</a></li>
+<li><a href="#workflow-commands">Workflow commands, step by step</a></li>
+<li><a href="#script-walkthrough">Script example and testcase arguments</a></li>
+<li><a href="#toolbox-steps">One step per command, with name files</a></li>
 <li><a href="#test-cases">All test cases</a></li></ul></div>
 <details class="nav-group"><summary>Layer 3</summary><ul><li><a href="#tcp">TCP</a></li>
 <li><a href="#udp">UDP</a></li>
@@ -199,9 +209,13 @@
 <li><a href="#generic">Generic command</a></li>
 <li><a href="#port-reset">Port reset</a></li></ul></details>
 <div class="nav-group"><h2>Shared reference</h2><ul><li><a href="#common">Options and defaults</a></li>
+<li><a href="#common-csv-data-collection">CSV data collection</a></li>
+<li><a href="#common-rebuild-a-report-from-saved-csvs">Rebuild a report</a></li>
 <li><a href="#clients">Clients and groups</a></li>
 <li><a href="#clients-find-clients-and-create-stations">Create a station</a></li>
+<li><a href="#clients-select-virtual-stations">Select virtual stations</a></li>
 <li><a href="#clients-create-a-group">Create a group</a></li>
+<li><a href="#clients-use-a-saved-group-in-a-workflow">Use a saved group in a workflow</a></li>
 <li><a href="#clients-create-a-wi-fi-profile">Create a Wi-Fi profile</a></li>
 <li><a href="#suites">Combined suites</a></li>
 <li><a href="#test-house">Test House setup</a></li>
@@ -212,9 +226,10 @@
     <main id="content" tabindex="-1">
 <article id="overview" class="reference-page" data-label="Quick start">
 <h2 class="page-title">Toolbox for LANforge</h2>
-<nav class="page-outline" aria-label="On this page"><a href="#overview-setup-for-your-first-test">Setup for your first test</a> <a href="#overview-run-your-first-test">Run your first test</a> <a href="#overview-choose-where-results-are-saved">Choose where results are saved</a> <a href="#overview-choose-and-configure-clients">Choose and configure clients</a> <a href="#overview-pick-a-workflow">Pick a workflow</a> <a href="#overview-suite-plans">Suite plans</a> <a href="#overview-common-options">Common options</a> <a href="#overview-command-help">Command help</a></nav>
+<nav class="page-outline" aria-label="On this page"><a href="#overview-setup-for-your-first-test">Setup for your first test</a> <a href="#overview-run-your-first-test">Run your first test</a> <a href="#overview-run-a-suite-interactively">Run a suite interactively</a> <a href="#overview-run-staged-traffic-from-the-cli">Run staged traffic from the CLI</a> <a href="#overview-run-a-staged-json-scenario">Run a staged JSON scenario</a> <a href="#overview-choose-where-results-are-saved">Choose where results are saved</a> <a href="#overview-choose-and-configure-clients">Choose and configure clients</a> <a href="#overview-pick-a-workflow">Pick a workflow</a> <a href="#overview-suite-plans">Suite plans</a> <a href="#overview-common-options">Common options</a> <a href="#overview-command-help">Command help</a></nav>
 
 <p><a href="#test-cases">Browse the HTML CLI guide</a> to search test cases, look up defaults, and copy commands.</p>
+<p>Open the <a href="workflow_guide.html">standalone workflow HTML</a> for an end-to-end script example from client setup to the overall report, every argument for each testcase, and every workflow command. The <a href="#script-walkthrough">script example</a> is also included in the main guide.</p>
 <h3 id="overview-setup-for-your-first-test">Setup for your first test</h3>
 <p>From the <code>lanforge-scripts</code> repository root, open a shell and change to the Toolbox directory.</p>
 <div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>cd py-scripts/codex_toolbox
@@ -236,6 +251,397 @@ python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 stations \
   --device_list 1.1.open0 --upstream 1.1.eth2 --duration 30s --post_cleanup_cx
 </code></pre></div>
 <p>The terminal prints the CSV path on its <code>Results:</code> line and the HTML path on its <code>report:</code> line when the report is generated. Open the report to see TCP throughput against the configured rates, plus ping reply percentage and latency. <a href="#common-expected-outputs">Expected outputs and result files</a></p>
+<h3 id="overview-run-a-suite-interactively">Run a suite interactively</h3>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py interactive
+</code></pre></div>
+<p>In the terminal, enter a suite number or a comma-separated selection such as <code>5,11</code>. The menu shows the name beside each number and also accepts names such as <code>tcp,ping</code>. Enter the manager address, choose how to select or create clients, and enter the upstream port or destination when prompted. The prompts show examples and ask again when an input is invalid.</p>
+<h4 id="overview-client-selection-menu">Client selection menu</h4>
+<table>
+<thead>
+<tr>
+<th>Enter</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>1</code></td>
+<td>List connected real devices on the selected manager and pick by number.</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td>List connected virtual stations and pick by number.</td>
+</tr>
+<tr>
+<td><code>3</code></td>
+<td>Pick a radio by number, then enter how many virtual stations to create.</td>
+</tr>
+<tr>
+<td><code>4</code></td>
+<td>Pick real devices that can be configured remotely and connect them to the test SSID when the suite starts.</td>
+</tr>
+<tr>
+<td><code>5</code></td>
+<td>Use connected clients and fill every free station slot on the selected radios.</td>
+</tr>
+<tr>
+<td><code>6</code></td>
+<td>Enter specific port IDs, hostnames, or selectors such as <code>real</code> or <code>virtual</code>.</td>
+</tr>
+<tr>
+<td><code>7</code></td>
+<td>Enter existing clients and add a specific number of new virtual stations.</td>
+</tr>
+<tr>
+<td><code>8</code></td>
+<td>Use saved groups and Wi-Fi profiles.</td>
+</tr>
+<tr>
+<td><code>9</code></td>
+<td>Go back.</td>
+</tr>
+</tbody>
+</table>
+<p>In a device list, enter a selection such as <code>1,3-5</code>, <code>all</code> for every listed device, or <code>back</code> to choose another client option. The Toolbox reads the lists from the manager and applies Wi-Fi changes or creates stations only after you start the suite.</p>
+<h5 id="overview-create-clients-on-a-specific-radio">Create clients on a specific radio</h5>
+<p>Choose <strong>3</strong> to use new virtual stations, or <strong>7</strong> to add them alongside existing clients. The terminal lists each radio's maximum, used, and free station slots. Select a radio by its menu number or enter an exact ID such as <code>1.1.wiphy0</code>. Enter the number of new stations to create. The prompt defaults to one station and asks again if the count exceeds the available slots.</p>
+<p>You can also enter a resource ID or use <code>auto</code> to let the Toolbox allocate stations across available radios. Choose <strong>5</strong> to fill the free slots on the selected radios and test alongside existing connected clients. The plan shows the selected radio and station count before execution. <a href="#clients-find-clients-and-create-stations">Station creation CLI options</a></p>
+<p>From the Toolbox CLI, set <code>--radio 1.1.wiphy0</code> and <code>--num 2</code> to create two stations on that radio and run TCP and ping on them. Replace the manager, radio, SSID, passphrase, and upstream port with your lab values. The <code>--confirm</code> flag shows the radio allocation before station creation.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 suite tcp,ping \
+  --radio 1.1.wiphy0 --num 2 --ssid Testing_wpa2 --security wpa2 \
+  --passwd &#x27;&lt;Wi-Fi passphrase&gt;&#x27; --upstream 1.1.eth2 --duration 30s \
+  --confirm --post_cleanup_cx
+</code></pre></div>
+<h4 id="overview-review-menu">Review menu</h4>
+<p>After you enter the inputs, the terminal shows the test plan and its defaults. Use this menu to edit the plan or start the test.</p>
+<table>
+<thead>
+<tr>
+<th>Enter</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>1</code></td>
+<td>Change which tests to run.</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td>Change the LANforge manager IP address or hostname.</td>
+</tr>
+<tr>
+<td><code>3</code></td>
+<td>Change which clients to use, configure, or create.</td>
+</tr>
+<tr>
+<td><code>4</code></td>
+<td>Change the wired upstream port or ping/Generic destination.</td>
+</tr>
+<tr>
+<td><code>5</code></td>
+<td>Enter advanced CLI flags for test-specific settings, such as <code>--l3 &quot;tcp download=5M&quot;</code>. These flags override guided settings.</td>
+</tr>
+<tr>
+<td><code>6</code></td>
+<td>Change duration, execution mode, sampling, success threshold, or output.</td>
+</tr>
+<tr>
+<td><code>r</code></td>
+<td>Start the test with the settings shown. This choice appears once the inputs are valid.</td>
+</tr>
+<tr>
+<td><code>q</code></td>
+<td>Exit without running the test.</td>
+</tr>
+</tbody>
+</table>
+<p>For CSV collection, choose <strong>6</strong> to change the sampling interval, output path, detailed CSVs, or Wi-Fi messages. Use <strong>5</strong> for advanced collection settings such as <code>--flush 10</code>. <a href="#common-csv-data-collection">CSV data collection</a> · <a href="#common-run-and-client-options">Run and client options</a></p>
+<h3 id="overview-run-staged-traffic-from-the-cli">Run staged traffic from the CLI</h3>
+<p>Use <code>workflow --run-id</code> to pass station, traffic, and timing options directly on the command line. The first command saves the manager. Later commands use the same run ID to find the clients, traffic suites, rounds, and results. The run ID is the only name you choose. Client sets, suites, rounds, and reports are numbered under it in creation order, and later commands refer to them by number. <code>lf info</code> shows everything saved under the run ID.</p>
+<p>Run this example from the Toolbox directory in zsh. Adjust the manager, SSID, radio, client names, and upstream port for your lab. The prompt saves your Wi-Fi password in a shell variable.</p>
+<div class="command-block"><div class="command-toolbar"><span>Example</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>read -rs &#x27;wifi_password?Wi-Fi password: &#x27;
+printf &#x27;\n&#x27;
+
+lf() { python3 lf_l3_l4_toolbox.py workflow --run-id mixed-001 &quot;$@&quot;; }
+
+# Client set #1: four new virtual stations.
+lf --mgr 192.168.245.117 stations --num 4 --radio 1.1.wiphy0 \
+  --ssid Testing_wpa2 --security wpa2 --passwd &quot;$wifi_password&quot;
+
+# Client set #2: two already connected devices.
+lf clients --names lin-16,vivo23
+
+# List client set numbers and the ports in each set.
+lf clients
+
+# Create TCP and UDP suites on both client sets.
+lf suite tcp,udp --clients 1,2 --upstream 1.1.eth2 --upload 1M \
+  --l3 &quot;tcp download=5M&quot; --l3 &quot;udp download=2M&quot;
+
+# List suite numbers and see which suites have completed a round.
+lf suites
+
+# Run only TCP for 60 seconds.
+lf run tcp --duration 60s --interval 2
+
+# Run only UDP, starting 30 seconds after the preceding round finishes.
+lf run udp --delay 30 --duration 45s --interval 1
+
+# When the combinations are complete, generate the report.
+lf report
+</code></pre></div>
+<p>The workflow's <code>suite tcp,udp</code> command creates and saves traffic without starting it. Pass common traffic settings such as <code>--upload</code> or <code>--download</code> once. Use <code>--l3</code> or <code>--l4</code> to supply settings for individual suites. Pass duration and sampling options to <code>run</code>.</p>
+<p>Use <code>lf run tcp,udp</code> to start both saved suites, or <code>lf run --suites 1,2</code> to select them by number. With no suite selection, <code>run</code> starts all saved suites. Suite numbers start at 1 for each run ID and follow creation order. List them with <code>lf suites</code>. The <strong>Completed rounds</strong> column shows which rounds sampled each suite.</p>
+<p>Use <code>lf info</code> to see everything saved under the run ID, or <code>lf status</code> for every step in order. Client sets, suites, rounds, and reports are numbered in the order they are created. <code>lf clients</code> lists each set number with its numbered ports and device names. Use <code>--clients 1,2</code> to select the sets, <code>lf run 1,3</code> or <code>lf run tcp,ping</code> to select suites, and <code>lf report --rounds 1,2</code> to select rounds. CLI workflows take no step IDs. Named step IDs exist only in JSON scenario plans.</p>
+<p>With neither <code>--device_list</code> nor <code>--clients</code>, <code>suite</code> uses all saved client sets for the run ID. Use <code>--select 1,2</code> or exact port IDs to narrow the clients for a suite or a round. <a href="#clients-select-virtual-stations">Select existing virtual stations</a> · <a href="#clients-use-a-saved-group-in-a-workflow">Use a saved group in a workflow</a></p>
+<p>Set <code>--start-at</code> to an ISO 8601 timestamp with a timezone offset for an absolute start. The command stays open while it waits. Add more <code>create</code> or <code>run</code> commands as needed. Use <code>lf report --rounds 1,2</code> to report on selected rounds.</p>
+<p>Find <code>runs.csv</code> and the individual round artifacts under <code>l3_l4_toolbox_results/workflows/mixed-001/</code>. Each station set's <code>clients.json</code> records its run ID, set number, and numbered ports. Each suite's <code>cx.json</code> records its run ID, suite number, endpoint names, and any saved client sets it used. The CSV lists the numbers of the suites each round ran in the <code>suite_numbers</code> column.</p>
+<p>The report command prints the path to its HTML index. To retry an incomplete step after reviewing its artifacts, repeat its options with <code>lf --retry</code> before the stage name. If a multi-suite setup stops partway through, retry the incomplete suite by itself, then create any remaining suites. To give up on an incomplete step instead, run <code>lf discard</code>. It removes that step from the run ID, frees its number, and keeps its folder.</p>
+<h4 id="overview-discover-and-configure-workflow-clients">Discover and configure workflow clients</h4>
+<p>Query the manager for real and virtual clients, then use the names or ports shown in the inventory. Supply the manager to the first setup command for a new run ID.</p>
+<div class="command-block"><div class="command-toolbar"><span>Example</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf() { python3 lf_l3_l4_toolbox.py workflow --run-id robot-002 &quot;$@&quot;; }
+
+lf --mgr 10.28.3.103 clients --available
+lf --mgr 10.28.3.103 clients --available --device_list real
+
+read -rs &#x27;wifi_password?Wi-Fi password: &#x27;
+printf &#x27;\n&#x27;
+
+# Configure a real client and an existing virtual station.
+lf --mgr 10.28.3.103 connect --names lin-16,1.1.sta0000 \
+  --ssid Robot_Testing --security wpa2 --passwd &quot;$wifi_password&quot; --timeout 120
+
+# See the saved client set (#1) and create CXs for it.
+lf clients
+lf suite tcp,ping --clients 1 --upstream 1.1.eth2
+</code></pre></div>
+<p>You can select devices for <code>connect</code> by exact names with <code>--names</code>, by LANforge selectors with <code>--device_list</code>, or by saved group with <code>--group</code>. For Android devices using WE-CAN, use <code>--server_ip</code> when the phone needs a different reachable address for the LANforge manager.</p>
+<p>Add <code>--precleanup</code> (or <code>--pre_cleanup</code>) to <code>connect</code> to remove the CXs and traffic endpoints attached to the selected ports before configuring Wi-Fi. Use it before creating the new suites. Add the same flag to <code>stations --radio 1.1.wiphy0 --confirm</code> to replace existing virtual stations and their traffic on that radio.</p>
+<h4 id="overview-create-cxs-and-run-by-testcase-name">Create CXs and run by testcase name</h4>
+<p>Use a fresh run ID, <code>cx-demo-001</code>. Replace the manager, two connected station ports, and upstream port with your lab values. The <code>suite</code> command below creates six CXs in total and leaves them stopped.</p>
+<table>
+<thead>
+<tr>
+<th>Suite number</th>
+<th>Testcase</th>
+<th>Traffic</th>
+<th>Expected CXs</th>
+<th>Round</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>tcp</code></td>
+<td>TCP at 5 Mbps down and 1 Mbps up per station</td>
+<td>2</td>
+<td>#1</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>udp</code></td>
+<td>UDP at 2 Mbps down and 1 Mbps up per station</td>
+<td>2</td>
+<td>#2</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>ping</code></td>
+<td>Ping to the upstream port's IP</td>
+<td>2</td>
+<td>#1</td>
+</tr>
+</tbody>
+</table>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lfcx() { python3 lf_l3_l4_toolbox.py workflow --run-id cx-demo-001 &quot;$@&quot;; }
+
+# Create TCP, UDP, and ping CXs on the two existing stations.
+lfcx --mgr 10.28.3.103 suite tcp,udp,ping \
+  --device_list 1.1.sta0000,1.1.sta0001 --upstream 1.1.eth2 --upload 1M \
+  --l3 &#x27;tcp download=5M&#x27; --l3 &#x27;udp download=2M&#x27;
+
+# Check the saved suites before starting traffic.
+lfcx suites
+
+# Start TCP and ping by testcase name.
+lfcx run tcp,ping --duration 60s --interval 2
+
+# Start UDP 30 seconds after the first round finishes.
+lfcx run udp --delay 30 --duration 45s --interval 1
+
+# Check which suites ran in each round and generate one report.
+lfcx suites
+lfcx report
+</code></pre></div>
+<p>A testcase name selects a suite when only one saved suite runs that testcase. If there are several TCP suites, <code>lfcx suites</code> lists their numbers. Select the one you want by number.</p>
+<p>Under <code>l3_l4_toolbox_results/workflows/cx-demo-001/</code>, each suite's <code>cx.json</code> lists the exact CX names and their client ports. For example, find suite #1 (TCP) under <code>steps/suite-1/attempt-1/cx.json</code>. <code>lfcx info</code> prints every path. The <code>runs.csv</code> index maps each round to the suites it started and to its sample CSV.</p>
+<h4 id="overview-run-other-suites-in-a-workflow">Run other suites in a workflow</h4>
+<p>These examples use the <code>lf</code> function above. Use <code>lf clients</code> to find your client set number and <code>lf suites</code> to find the suite numbers before running a round.</p>
+<p><strong>QoS, multicast, and ping</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf suite qos --clients 1 --upstream 1.1.eth2 \
+  --tos VO,VI,BE,BK --download 2M --upload 500K
+lf suite mcast --clients 1 --upstream 1.1.eth2 \
+  --mcast_group 224.9.9.9 --mcast_rate 1M
+lf suite ping --clients 1 --upstream 1.1.eth2
+lf run qos,mcast,ping --duration 60s --interval 2
+</code></pre></div>
+<p><strong>HTTP and FTP with different request rates</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf suite http,ftp --clients 1 --upstream 1.1.eth2 \
+  --l4 &quot;http url_rate=120&quot; --l4 &quot;ftp url_rate=60&quot;
+lf run http,ftp --duration 60s --interval 2
+</code></pre></div>
+<p><strong>TCP and UDP over IPv6</strong></p>
+<p>Use clients and an upstream port with IPv6 connectivity.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf suite tcp6,udp6 --clients 1 --upstream 1.1.eth2 --download 5M --upload 1M
+lf run tcp6,udp6 --duration 60s --interval 2
+</code></pre></div>
+<p><strong>Browser and video on an Android client</strong></p>
+<p>Use the connected Android device's name in <code>--device_list</code>. Run browser and video in separate rounds when they share a device.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf suite browser,video --device_list vivo23 --upstream 1.1.eth2
+lf run browser --duration 60s
+lf run video --delay 30 --duration 60s
+</code></pre></div>
+<h3 id="overview-run-a-staged-json-scenario">Run a staged JSON scenario</h3>
+<p>A scenario saves client ports and traffic profiles as cross-connects (CXs). Later rounds reuse them by step ID. Each round writes its own samples, summary CSV, and log. The output folder holds the scenario checkpoint and a <code>runs.csv</code> index for all completed rounds under one run ID.</p>
+<p>Start with the <a href="examples/staged-scenario.json">example scenario</a>. It creates two virtual stations, pauses for an optional AP change, runs TCP on both stations, runs UDP on the second station, and builds the final report. Set the manager, radio, SSID, and upstream port for your lab. The example reads the Wi-Fi password from the <code>TOOLBOX_WIFI_PASSWORD</code> environment variable.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py scenario examples/staged-scenario.json --output ./results/staged-test
+</code></pre></div>
+<p>Run the same command again to resume from the first unfinished step. Use the same output folder to reuse <code>scenario_state.json</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--status</code></td>
+<td>List completed and pending steps.</td>
+</tr>
+<tr>
+<td><code>--next</code></td>
+<td>Run only the next unfinished step. Use this to make environment changes or edit future steps between runs.</td>
+</tr>
+<tr>
+<td><code>--step ID</code></td>
+<td>Run the named step when it is next in the plan.</td>
+</tr>
+<tr>
+<td><code>--through ID</code></td>
+<td>Resume through the named step, then stop. Manual pauses and reports still take effect.</td>
+</tr>
+<tr>
+<td><code>--step ID --ack</code></td>
+<td>Acknowledge the next manual pause without an interactive prompt.</td>
+</tr>
+<tr>
+<td><code>--retry</code></td>
+<td>Retry an incomplete step in a new attempt folder. Check its previous output and any partially created stations or CXs first.</td>
+</tr>
+<tr>
+<td><code>--run-id ID</code></td>
+<td>Name the scenario in its CSV index and reports. By default, the output directory name becomes the run ID. Use a separate output directory for each run ID.</td>
+</tr>
+</tbody>
+</table>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py scenario examples/staged-scenario.json --output ./results/staged-test --status
+python3 lf_l3_l4_toolbox.py scenario examples/staged-scenario.json --output ./results/staged-test --next
+</code></pre></div>
+<h4 id="overview-mixed-traffic-with-ping-and-port-resets">Mixed traffic with ping and port resets</h4>
+<p>The <a href="examples/mixed-traffic-scenario.json">mixed-traffic scenario</a> selects the laptop <code>lin-16</code> and Android phone <code>vivo23</code> by name, configures them on the test SSID, then creates four virtual stations. Replace the names, manager, SSID, and upstream port with your lab values. Set <code>--server_ip</code> to an address the Android phone can reach from the test network. If both devices are already on the right SSID, remove the <code>configure</code> object to save their existing port IDs.</p>
+<p>Set <code>TOOLBOX_WIFI_PASSWORD</code> in the terminal before running the example. Both Wi-Fi steps use <code>&quot;--passwd&quot;, {&quot;password_env&quot;: &quot;TOOLBOX_WIFI_PASSWORD&quot;}</code> in their <code>args</code> arrays to read it when needed.</p>
+<p>The station step uses <code>&quot;--radio&quot;, &quot;ask&quot;</code>. Choose a radio by its list number or its LANforge ID. The list shows free slots and the driver or chipset name for reference, such as MT7996 or BE200 if the manager reports it. To run without that prompt, replace <code>&quot;ask&quot;</code> with an exact radio ID such as <code>&quot;1.1.wiphy0&quot;</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Round</th>
+<th>Tests and clients</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mixed-traffic-with-ping</code></td>
+<td>Runs TCP and ping on all six clients for 60 seconds. UDP and multicast run on the four virtual stations, QoS runs on stations 1 and 2, FTP runs on stations 3 and 4, and HTTP runs on the named real devices.</td>
+</tr>
+<tr>
+<td><code>traffic-with-port-resets</code></td>
+<td>Reuses TCP, UDP, and ping on stations 1 and 2 for 90 seconds. It schedules two resets of station 2 while the traffic runs.</td>
+</tr>
+</tbody>
+</table>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py scenario examples/mixed-traffic-scenario.json --output ./results/mixed-traffic
+</code></pre></div>
+<p>Each round writes its own <code>samples.csv</code> and <code>samples_summary.csv</code>. The reset round also writes <code>samples_port_reset.csv</code>, with reconnect results for each recorded attempt. The final report links to both rounds and their CSVs.</p>
+<h5 id="overview-mixed-traffic-using-a-saved-wi-fi-profile">Mixed traffic using a saved Wi-Fi profile</h5>
+<p>The profile example uses the saved <code>mixed-wifi</code> Wi-Fi profile for four new virtual stations and the existing <code>lin-16</code> and <code>vivo23</code> devices. To use an existing <code>mixed-real</code> group, comment out <code>names</code> and uncomment <code>group</code> in the <code>named-real-clients</code> step. Remove that step's <code>configure</code> block if those devices are already connected. <a href="examples/mixed-traffic-profile-scenario.jsonc">Profile example</a></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 profiles --save \
+  --profile &#x27;mixed-wifi ssid=Testing_wpa2 security=wpa2 passwd=&quot;&lt;Wi-Fi passphrase&gt;&quot;&#x27;
+
+plan=examples/mixed-traffic-profile-scenario.jsonc
+output=./results/mixed-001
+
+# Create the virtual stations with the plan&#x27;s Wi-Fi settings.
+python3 lf_l3_l4_toolbox.py scenario &quot;$plan&quot; --output &quot;$output&quot; --run-id mixed-001 --step clients
+
+# Save the existing clients and create all seven traffic profiles.
+python3 lf_l3_l4_toolbox.py scenario &quot;$plan&quot; --output &quot;$output&quot; --through ping-cx
+
+# Run all seven profiles, then wait 30 seconds and run TCP, UDP, and ping with port resets.
+python3 lf_l3_l4_toolbox.py scenario &quot;$plan&quot; --output &quot;$output&quot;
+
+# When the last combination is complete, generate the HTML reports and combined CSV.
+python3 lf_l3_l4_toolbox.py scenario &quot;$plan&quot; --output &quot;$output&quot; --step final-report
+</code></pre></div>
+<p>When the QoS step displays the available stations, enter <code>1,2</code> to select the first two by number. Use <code>&quot;select&quot;: [1, 2]</code> in the JSON to make the same selection automatically every time. <a href="#clients-save-a-group-and-a-wi-fi-profile">Create and use groups and profiles</a></p>
+<p>To run just one round, use <code>--step</code> with the next run step ID. Add more <code>create</code> or <code>run</code> steps before the pending <code>final-report</code> step, then resume with the same output directory. Each new round needs a unique step ID. The final report includes all completed rounds unless you specify <code>runs</code>.</p>
+<p>The updated profile example starts with virtual stations and demonstrates a 30-second delay. Use a new output directory for this example, or resume an existing checkpoint with its original completed steps in the original order.</p>
+<p>Read <code>$output/runs.csv</code> between rounds. Each row records the shared run ID, round ID, profile IDs, profile-to-endpoint mapping, client ports, timestamps in UTC, and paths to the round's CSVs relative to the output directory. The report writes its combined summary under <code>steps/final-report/attempt-1/</code>.</p>
+<h4 id="overview-write-a-scenario">Write a scenario</h4>
+<p>Use <code>.jsonc</code> for plans with comments so editors can recognize them as JSON with Comments. The Toolbox supports <code>//</code> comments on their own lines.</p>
+<p>Give each step a unique <code>id</code> and an <code>action</code>. List the steps in execution order. Use the same arguments you would pass to the corresponding Toolbox command in the step's <code>args</code> array. References such as <code>&quot;clients&quot;: &quot;clients&quot;</code> or <code>&quot;cx&quot;: [&quot;tcp-cx&quot;]</code> point to the IDs of earlier steps.</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Inputs and saved outputs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stations</code></td>
+<td>Use <code>stations</code> arguments such as <code>--num</code>, <code>--radio</code>, <code>--ssid</code>, and <code>--security</code>. In a scenario, <code>--radio ask</code> opens the radio picker. Use <code>profile</code> to load saved Wi-Fi settings or a <code>password_env</code> reference to read a password from the environment. Saves the port IDs and radio selection in <code>clients.json</code>.</td>
+</tr>
+<tr>
+<td><code>clients</code></td>
+<td>Capture an exact set of existing devices with <code>names</code>, a saved <code>group</code>, or a selector such as <code>&quot;select&quot;: &quot;real&quot;</code>. Add <code>configure</code> with a saved <code>profile</code> or explicit <code>connect</code> options to join the selected real devices to Wi-Fi before saving their ports in <code>clients.json</code>.</td>
+</tr>
+<tr>
+<td><code>pause</code></td>
+<td>Show an optional <code>message</code> and wait for the operator. Insert it between any steps or omit it. Combined execution pauses at this step in a terminal and leaves it pending when no terminal is available.</td>
+</tr>
+<tr>
+<td><code>create</code></td>
+<td>Reference one or more earlier client steps with <code>clients</code>. Use <code>create</code> arguments such as <code>--proto</code>, <code>--upstream</code>, and <code>--download</code>. Saves endpoint names, CX names, and traffic targets in <code>cx.json</code>.</td>
+</tr>
+<tr>
+<td><code>run</code></td>
+<td>Set <code>&quot;cx&quot;: &quot;all&quot;</code> or list earlier <code>create</code> step IDs. Use <code>test</code> arguments such as <code>--duration</code>, <code>--interval</code>, and <code>--pass_pct</code>. Add <code>delay</code> or <code>start_at</code> to schedule the round, and <code>port_reset</code> to reset selected clients while traffic runs.</td>
+</tr>
+<tr>
+<td><code>report</code></td>
+<td>List earlier round IDs in <code>runs</code> or omit it to include all completed rounds. Use <code>&quot;manual&quot;: true</code> to wait for <code>--step ID</code>. Generates each round's HTML report and an index with a combined summary CSV.</td>
+</tr>
+</tbody>
+</table>
+<p>The schedule controls the earliest start of a round. Set <code>&quot;delay&quot;: 30</code> to start at least 30 seconds after the preceding step finishes, or set <code>&quot;start_at&quot;: &quot;2026-12-14T15:00:00+05:30&quot;</code> for an absolute start with a timezone offset. Use one of these fields per round. Keep the scenario process running while it waits. Resuming after the scheduled time starts the pending round immediately. Rounds run in plan order and finish before the next round begins.</p>
+<p>Profiles with different settings for the same Layer 4 test run in separate rounds. Browser and video also need separate rounds when they share an Android client.</p>
+<p>On a <code>create</code> or <code>run</code> step, use <code>&quot;select&quot;: &quot;all&quot;</code> (the default), <code>&quot;select&quot;: [1, 3]</code> for positions in the saved client list, <code>&quot;select&quot;: [&quot;1.1.sta0000&quot;]</code> for exact ports, or <code>&quot;select&quot;: &quot;ask&quot;</code> to pick at the terminal. Edit unfinished steps to change the selection, test, or duration between runs. Reuse an existing CX set if you want to run the same traffic again. The Toolbox keeps the stations and stopped CXs available for later steps.</p>
+<p>Use <code>group_file</code> or <code>profile_file</code> to load a different CSV from the Toolbox defaults. Explicit Wi-Fi values in <code>args</code> override the saved profile's values, and <code>password_env</code> overrides the password. To target a specific AP radio, include <code>--bssid</code> in <code>args</code>.</p>
+<p>With <code>configure</code>, the step waits for each selected real device to get an IP on the requested SSID before saving the group. Android configuration uses ADB, clears saved Wi-Fi profiles, and restarts WE-CAN. <a href="#clients-configure-real-devices-by-name">Real-device configuration and Enterprise options</a></p>
+<p>When you add <code>port_reset</code>, specify <code>select</code> using the run's selected clients. For example, <code>&quot;port_reset&quot;: {&quot;select&quot;: [2], &quot;count&quot;: 2, &quot;interval&quot;: 15, &quot;timeout&quot;: 20}</code> resets the second client in that run. The interval and reconnect timeout are in seconds. If omitted, the defaults are five attempts, a 10-second interval, and a 60-second reconnect timeout. The run only starts reset attempts within its time limit.</p>
+<p>Scenario runs support TCP, UDP, IPv6 traffic, QoS, multicast, HTTP, FTP, Android browser/video, ping, and port reset during traffic. Use the standard <code>suite</code> command for Generic commands or standalone port resets. Failed verdicts are recorded and combined execution continues into reporting. Execution errors leave the step pending for review.</p>
 <h3 id="overview-choose-where-results-are-saved">Choose where results are saved</h3>
 <p>By default, the Toolbox creates a timestamped folder under <code>l3_l4_toolbox_results/</code> in the Toolbox directory. For the first-test command, the folder is named <code>&lt;YYYY-MM-DD_HH-MM-SS&gt;_suite_tcp-ping</code> and the samples go to <code>l3_l4_suite_tcp-ping_parallel.csv</code>.</p>
 <table>
@@ -265,7 +671,7 @@ python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 stations \
   --device_list 1.1.open0 --upstream 1.1.eth2 --duration 30s --post_cleanup_cx \
   --csv ./results/tcp-ping-01/samples.csv
 </code></pre></div>
-<p>This example saves <code>samples.csv</code>, <code>samples_summary.csv</code>, <code>samples.log</code>, and <code>report.html</code> under <code>./results/tcp-ping-01/</code> when the run completes with data. <a href="#common-expected-outputs">Full list of result files</a></p>
+<p>This example saves <code>samples.csv</code>, <code>samples_summary.csv</code>, <code>samples.log</code>, and <code>report.html</code> under <code>./results/tcp-ping-01/</code> when the run completes with data. <a href="#common-csv-data-collection">CSV data collection</a> · <a href="#common-rebuild-a-report-from-saved-csvs">Rebuild a report from saved CSVs</a> · <a href="#common-expected-outputs">Full list of result files</a></p>
 <h3 id="overview-choose-and-configure-clients">Choose and configure clients</h3>
 <table>
 <thead>
@@ -381,6 +787,1445 @@ python3 tools/toolbox_check.py
 </code></pre></div>
 <p><a href="lf_l3_l4_toolbox_CLI.md">Full CLI and Python reference</a></p>
 </article>
+<article id="workflow-commands" class="reference-page" data-label="Workflow commands, step by step">
+<h2 class="page-title">Workflow commands, step by step</h2>
+<nav class="page-outline" aria-label="On this page"><a href="#workflow-commands-quick-reference">Quick reference</a> <a href="#workflow-commands-0-setup">0. Setup</a> <a href="#workflow-commands-1-look-at-the-manager-read-only">1. Look at the manager (read-only)</a> <a href="#workflow-commands-2-client-sets">2. Client sets</a> <a href="#workflow-commands-3-suites-create-the-cxs-for-each-test-kept-stopped">3. Suites: create the CXs for each test (kept stopped)</a> <a href="#workflow-commands-4-rounds-run-chosen-suites-on-their-cxs">4. Rounds: run chosen suites on their CXs</a> <a href="#workflow-commands-5-report-and-read-back">5. Report and read back</a> <a href="#workflow-commands-6-recovery">6. Recovery</a> <a href="#workflow-commands-7-the-same-steps-from-python">7. The same steps from Python</a> <a href="#workflow-commands-8-run-it-all-as-a-py-script">8. Run it all as a .py script</a> <a href="#workflow-commands-9-example-results">9. Example results</a> <a href="#workflow-commands-other-managers-checked-on-2026-12-14">Other managers checked on 2026-12-14</a></nav>
+
+<p>These are the commands used on 2026-12-14 to run every L3, L4, ping, and port-reset combination under one run ID. The run ID is the only name you give. Client sets, suites, rounds, and reports are numbered under it, and every later command refers to them by number.</p>
+<p>Lab used: LANforge <code>192.168.245.117</code>, SSID <code>ASUS_70_GT6</code> (WPA2), upstream <code>1.1.eth3</code> (192.168.50.148), run ID <code>asus-num-001</code>. Replace these with your own values. The Wi-Fi password goes in an environment variable, so it never appears on the command line or in the saved files.</p>
+<h3 id="workflow-commands-quick-reference">Quick reference</h3>
+<p>Every command runs under one run ID. After the first command, refer to saved items by number.</p>
+<table>
+<thead>
+<tr>
+<th>To do this</th>
+<th>Run</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>See the manager's clients</td>
+<td><code>lf --mgr &lt;manager&gt; clients --available</code></td>
+</tr>
+<tr>
+<td>Create new stations (next client set)</td>
+<td><code>lf stations --num 4 --radio 1.1.wiphy0 --ssid &lt;ssid&gt; --security wpa2 --password-env WIFI_PASSWORD</code></td>
+</tr>
+<tr>
+<td>Save connected clients (next client set)</td>
+<td><code>lf clients --device_list &lt;ports&gt;</code> or <code>lf clients --names &lt;device names&gt;</code></td>
+</tr>
+<tr>
+<td>Configure real devices on Wi-Fi (next client set)</td>
+<td><code>lf connect --names &lt;device names&gt; --ssid &lt;ssid&gt; --security wpa2 --password-env WIFI_PASSWORD</code></td>
+</tr>
+<tr>
+<td>List client sets</td>
+<td><code>lf clients</code></td>
+</tr>
+<tr>
+<td>Create CXs for tests (next suites)</td>
+<td><code>lf suite tcp,udp,ping --clients 1,2 --upstream &lt;port&gt;</code></td>
+</tr>
+<tr>
+<td>List suites</td>
+<td><code>lf suites</code></td>
+</tr>
+<tr>
+<td>Run suites together (next round)</td>
+<td><code>lf run 1,3 --duration 30s</code> or <code>lf run tcp,ping --duration 30s</code></td>
+</tr>
+<tr>
+<td>Run with port reset</td>
+<td><code>lf run 3 --duration 90s --reset_clients 1,5</code></td>
+</tr>
+<tr>
+<td>Overall report on rounds</td>
+<td><code>lf report --rounds 1,2</code> or <code>lf report</code> (every completed round)</td>
+</tr>
+<tr>
+<td>See everything under the run ID</td>
+<td><code>lf info</code> (<code>--json</code> for JSON)</td>
+</tr>
+<tr>
+<td>Repeat an interrupted step</td>
+<td><code>lf --retry &lt;same command&gt;</code></td>
+</tr>
+<tr>
+<td>Drop an interrupted step</td>
+<td><code>lf discard</code></td>
+</tr>
+<tr>
+<td>Do it all from one script</td>
+<td><code>python3 examples/workflow_api_example.py --run-id &lt;id&gt; … clients suites combinations report</code></td>
+</tr>
+<tr>
+<td>Create CXs of chosen tests from the script</td>
+<td><code>python3 examples/workflow_api_example.py --run-id &lt;id&gt; --upstream &lt;port&gt; tcp udp multicast --create_only</code></td>
+</tr>
+<tr>
+<td>Run single tests from the script</td>
+<td><code>python3 examples/workflow_api_example.py --run-id &lt;id&gt; tcp udp multicast --parallel</code> (or <code>--series</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="workflow-commands-0-setup">0. Setup</h3>
+<p>Run from the Toolbox directory. The <code>lf</code> function saves typing: every command below is <code>python3 lf_l3_l4_toolbox.py workflow --run-id asus-num-001 …</code>.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>cd lanforge-scripts/py-scripts/codex_toolbox
+export WIFI_PASSWORD=&#x27;&lt;wifi-password&gt;&#x27;
+lf() { python3 lf_l3_l4_toolbox.py workflow --run-id asus-num-001 &quot;$@&quot;; }
+</code></pre></div>
+<h3 id="workflow-commands-1-look-at-the-manager-read-only">1. Look at the manager (read-only)</h3>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf --mgr 192.168.245.117 clients --available
+</code></pre></div>
+<p>Lists every real and virtual Wi-Fi client with OS, port, SSID, BSSID, IP, and device name. Nothing is saved. Use it to choose the clients for the next steps.</p>
+<h3 id="workflow-commands-2-client-sets">2. Client sets</h3>
+<p><strong>Option A: create new virtual stations.</strong> These become the next client set.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf --mgr 192.168.245.117 stations --num 4 --radio 1.1.wiphy0 \
+  --ssid ASUS_70_GT6 --security wpa2 --password-env WIFI_PASSWORD
+</code></pre></div>
+<p>Creates 4 stations on <code>1.1.wiphy0</code>, joins them to the SSID, and saves them as the next client set. <code>--mgr</code> is needed only on the first command of a run ID, which saves the manager. Add <code>--precleanup --confirm</code> to replace the existing stations on that radio.</p>
+<p><strong>Option B: save clients that are already connected.</strong> This is what this run used. Wi-Fi settings are not changed.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf --mgr 192.168.245.117 clients --device_list 1.1.sta0000,1.1.sta0001,1.1.sta0002,1.1.sta0003
+lf clients --names test99-Latitude-5480,user-HP-ProBook-445R-G6,mackbooir02sAir,lanforges-MBP
+</code></pre></div>
+<p>The first command saves 4 existing virtual stations as <strong>client set #1</strong>, selected by port. The second saves 4 real laptops as <strong>client set #2</strong>, selected by device name (a hostname, port, or serial also works).</p>
+<p><strong>Option C: configure existing clients on the SSID, then save them.</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf connect --names GalaxyTabA9 --ssid ASUS_70_GT6 --security wpa2 \
+  --password-env WIFI_PASSWORD --server_ip 192.168.50.148 --timeout 180
+</code></pre></div>
+<p>Configures real devices remotely (Linux laptops directly, Android over ADB) and saves them as the next client set once they have an IP. For Android, <code>--server_ip</code> must be a LANforge address the phone can reach on that network. In this run the tablet never came back on LANforge, so the step was dropped with <code>lf discard</code>, and Android was left out.</p>
+<p><strong>Check the saved sets:</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf clients
+</code></pre></div>
+<p>Prints each set number, its numbered clients (position 1, 2, …), ports, and device names. <code>--select</code> and <code>--reset_clients</code> use these positions.</p>
+<h3 id="workflow-commands-3-suites-create-the-cxs-for-each-test-kept-stopped">3. Suites: create the CXs for each test (kept stopped)</h3>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code># Suites #1 tcp, #2 udp, #3 ping on client sets 1 and 2
+lf suite tcp,udp,ping --clients 1,2 --upstream 1.1.eth3 --upload 1M \
+  --l3 &#x27;tcp download=5M&#x27; --l3 &#x27;udp download=2M&#x27;
+
+# Suite #4 qos with four ToS levels
+lf suite qos --clients 1,2 --upstream 1.1.eth3 --upload 1M --l3 &#x27;qos download=2M tos=VO,VI,BE,BK&#x27;
+
+# Suites #5 mcast, #6 http, #7 ftp, #8 tcp6, #9 udp6
+lf suite mcast,http,ftp,tcp6,udp6 --clients 1,2 --upstream 1.1.eth3 --upload 1M --mcast_rate 1M \
+  --l3 &#x27;tcp6 download=5M&#x27; --l3 &#x27;udp6 download=2M&#x27; --l4 &#x27;http url_rate=120&#x27; --l4 &#x27;ftp url_rate=60&#x27;
+
+lf suites
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>suite A,B,…</code></td>
+<td>Creates one numbered suite per testcase, in that order. The CXs are saved and not started.</td>
+</tr>
+<tr>
+<td><code>--clients 1,2</code></td>
+<td>Uses client sets 1 and 2. Omit it to use every saved set. Use <code>--device_list</code> for clients that are not in a set.</td>
+</tr>
+<tr>
+<td><code>--upload</code>, <code>--download</code></td>
+<td>The rate per client for every suite in the command.</td>
+</tr>
+<tr>
+<td><code>--l3 'TEST key=value …'</code></td>
+<td>Settings for one L3 suite: <code>download</code>, <code>upload</code>, <code>tos</code>, <code>multiconn</code>, <code>multiendp</code>, and so on.</td>
+</tr>
+<tr>
+<td><code>--l4 'TEST key=value …'</code></td>
+<td>Settings for one L4 suite, such as <code>url_rate</code>.</td>
+</tr>
+<tr>
+<td><code>--mcast_rate</code></td>
+<td>The multicast rate. This is a flag on the command, not an <code>--l3</code> key.</td>
+</tr>
+</tbody>
+</table>
+<p><code>lf suites</code> lists each suite number with its testcase, clients, endpoint count, and the rounds that ran it.</p>
+<p>Browser and video suites need Android clients, so they were not created in this run.</p>
+<h3 id="workflow-commands-4-rounds-run-chosen-suites-on-their-cxs">4. Rounds: run chosen suites on their CXs</h3>
+<p>Choose suites by number, or by testcase name when one suite runs it. A round starts the CXs, samples them, stops them, and writes the round's CSVs and report.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf run 1,3 --duration 30s --interval 2                     # round #1: tcp + ping
+lf run 2 --select 1,2,5,6 --duration 30s --interval 1      # round #2: udp on clients 1, 2, 5, 6 only
+lf run 1,2,4,5 --duration 30s --interval 2                 # round #3: all L3 IPv4 (tcp, udp, qos, mcast)
+lf run 6,7 --duration 30s --interval 2                     # round #4: all L4 (http, ftp)
+lf run 3 --duration 60s --interval 2 \
+  --reset_clients 1,5 --reset_count 2 --reset_interval 15 --reset_timeout 20   # round #5: ping + port reset
+lf run 8,9 --duration 30s --interval 2                     # round #6: L3 IPv6 (tcp6, udp6)
+lf run all --duration 90s --interval 2 \
+  --reset_clients 1,5 --reset_count 2 --reset_interval 20 --reset_timeout 60   # round #7: every suite + port reset
+</code></pre></div>
+<p>Round #2 was started from Python, as shown in section 7. The CLI form above is equivalent.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>run 1,3</code> / <code>run tcp,ping</code> / <code>run all</code></td>
+<td>The suites to run together in this round.</td>
+</tr>
+<tr>
+<td><code>--select 1,2,5,6</code></td>
+<td>Limits the round to these client positions. The default is every client of the selected suites.</td>
+</tr>
+<tr>
+<td><code>--duration</code>, <code>--interval</code></td>
+<td>How long to sample, and how often in seconds.</td>
+</tr>
+<tr>
+<td><code>--delay 30</code> / <code>--start-at 2026-12-14T15:00:00+05:30</code></td>
+<td>Start 30 s after the previous step, or at a fixed time.</td>
+</tr>
+<tr>
+<td><code>--reset_clients 1,5</code></td>
+<td>Port-resets these client positions while traffic runs.</td>
+</tr>
+<tr>
+<td><code>--reset_count</code>, <code>--reset_interval</code>, <code>--reset_timeout</code></td>
+<td>Resets per client, seconds before each reset, and seconds allowed to reconnect.</td>
+</tr>
+<tr>
+<td><code>--pass_pct</code></td>
+<td>The success threshold per endpoint.</td>
+</tr>
+</tbody>
+</table>
+<p>A round that runs but misses its threshold exits with code 1 and is still saved as done. That is a measurement, not an error.</p>
+<h3 id="workflow-commands-5-report-and-read-back">5. Report and read back</h3>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf report --rounds 1,2       # report #1: one overall report on rounds 1 and 2
+lf report                    # the next overall report, on every completed round
+lf status                    # every step in order: client set #1, suite #2 (udp), round #3 … and its status
+lf info                      # everything mapped from the run ID: sets, ports, suites, CXs, rounds, CSVs, reports
+lf info --json               # the same as JSON, for other tools
+python3 toolbox_workflow.py --run-id asus-num-001     # the same view without the lf function
+</code></pre></div>
+<h4 id="workflow-commands-the-overall-report">The overall report</h4>
+<p>Each <code>report</code> writes one overall report for its rounds in <code>steps/report-N/attempt-1/</code>:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>report.html</code></td>
+<td>Overall success (verdicts passed out of all verdicts, endpoints and port resets together), rounds, clients, and port resets at the top. A chart and table give each test's success % in each round and over all rounds, with average download Mbps and ping RTT. A client table shows each device name's success % per test and its average RSSI; the multicast sender on the upstream is labelled and not counted as a client. A rounds table lists suite numbers, start time, duration, success %, and links to each round's report, samples, summary, and port-reset CSV. At the bottom, a round switch shows each round's full report, embedded in the same file.</td>
+</tr>
+<tr>
+<td><code>overall_by_test.csv</code></td>
+<td>One row per round and test: clients, passed, verdicts, success %, average download Mbps, average RTT ms</td>
+</tr>
+<tr>
+<td><code>overall_by_client.csv</code></td>
+<td>One row per round, test, and client: device name, passed, verdicts, success %, download Mbps, RTT ms, RSSI, and role (client or multicast sender)</td>
+</tr>
+<tr>
+<td><code>scenario_summary.csv</code></td>
+<td>One row per round: suite numbers, ports, timestamps, passed and failed, CSV paths</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>report</code> command prints the path of <code>report.html</code>; <code>lf info</code> lists every report.</p>
+<h3 id="workflow-commands-6-recovery">6. Recovery</h3>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf --retry run 8,9 --duration 30s --interval 2
+lf --retry suite qos --clients 1,2 --upstream 1.1.eth3 --upload 1M --l3 &#x27;qos download=2M tos=VO,VI,BE,BK&#x27;
+lf discard
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>When to use it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lf --retry &lt;same command&gt;</code></td>
+<td>A step stopped partway. Repeat it with the same or corrected options. Retry one suite at a time.</td>
+</tr>
+<tr>
+<td><code>lf discard</code></td>
+<td>Give up on the incomplete step, for example a device that never connects. The step is removed from the run ID, its number is reused, and its folder is kept.</td>
+</tr>
+</tbody>
+</table>
+<p>Later steps wait until the incomplete step is retried or discarded. In this run, round #6 first stopped with &quot;Wait for these saved clients to reconnect&quot; because the laptop reset in round #5 was still reconnecting. <code>--retry</code> ran it once the laptop was back.</p>
+<h3 id="workflow-commands-7-the-same-steps-from-python">7. The same steps from Python</h3>
+<div class="command-block"><div class="command-toolbar"><span>Example</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>from toolbox_workflow import Workflow
+
+wf = Workflow(&quot;asus-num-001&quot;)                                   # the run ID is all a later script needs
+wf.run(&quot;udp&quot;, select=[1, 2, 5, 6], duration=&quot;30s&quot;, interval=1)  # round #2 of this run
+wf.client_sets(); wf.suites(); wf.suite_of(&quot;udp&quot;); wf.rounds(); wf.info()
+</code></pre></div>
+<p>Each method takes the CLI options without the dashes.</p>
+<h3 id="workflow-commands-8-run-it-all-as-a-py-script">8. Run it all as a .py script</h3>
+<p>For one complete run in order, from stations to the overall report, see <a href="#script-walkthrough">Script example and testcase arguments</a>.</p>
+<p><code>examples/workflow_api_example.py</code> runs the same steps from its command line. You pass lab values as options and steps as actions, with no Python to write. Before each step it prints the workflow command it runs, with passwords masked. <code>python3 examples/workflow_api_example.py -h</code> lists every option.</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>clients</code></td>
+<td>Client set #1 from <code>--stations N</code> (new, on <code>--ssid</code>) or <code>--existing PORTS</code>, and the next set from <code>--real NAMES</code> (<code>--connect_real</code> configures them on <code>--ssid</code> first). Skipped if the run ID already has client sets.</td>
+</tr>
+<tr>
+<td><code>suites</code></td>
+<td>Creates whichever of tcp, udp, ping, qos, mcast, http, ftp, tcp6, udp6 the run ID does not have yet, on every client set.</td>
+</tr>
+<tr>
+<td><code>tcp</code> <code>udp</code> <code>ping</code> <code>qos</code> <code>mcast</code> (or <code>multicast</code>) <code>http</code> <code>ftp</code> <code>tcp6</code> <code>udp6</code></td>
+<td>Single tests. With <code>--parallel</code> (the default), all tests named in the call run together as one round. With <code>--series</code>, each test gets its own round, in the order given. <code>--port_reset</code> port-resets <code>--reset_clients</code> during those rounds. <code>--create_only</code> only creates the CXs of the named tests, kept stopped, and runs nothing. A missing suite is created first, which needs <code>--upstream</code>.</td>
+</tr>
+<tr>
+<td><code>tcp-ping</code>, <code>l3</code>, <code>l4</code>, <code>ping-reset</code>, <code>ipv6</code>, <code>all</code></td>
+<td>One round each. <code>ping-reset</code> and <code>all</code> port-reset <code>--reset_clients</code> (positions, default 1) and default to 90 s.</td>
+</tr>
+<tr>
+<td><code>combinations</code></td>
+<td>All six rounds, one after another.</td>
+</tr>
+<tr>
+<td><code>--run-id</code> (optional)</td>
+<td>Without it, <code>clients</code> starts a new run named by date and time and every other call continues the latest run; each call prints the run ID it uses.</td>
+</tr>
+<tr>
+<td><code>run</code></td>
+<td>One round of the saved suites given with <code>--suites 1,8</code> (default every suite).</td>
+</tr>
+<tr>
+<td><code>report</code>, <code>info</code></td>
+<td>The overall report on every completed round, or everything saved under the run ID.</td>
+</tr>
+<tr>
+<td>Testcase settings</td>
+<td><code>--l3 'TEST key=value ...'</code> (tcp, udp, qos, mcast, tcp6, udp6) and <code>--l4 'TEST key=value ...'</code> (http, ftp) replace the script's own settings for that test; <code>--ping_dest</code>, <code>--ping_interval</code>, <code>--mcast_group</code>, <code>--mcast_port</code>, <code>--multicast_tos</code>, <code>--file_size</code>; <code>--clients 2</code> for chosen client sets; <code>--again</code> creates saved tests again as new suites. Round options <code>--select</code> and <code>--pass_pct</code>. Every argument per test: <a href="#script-walkthrough-arguments-for-each-testcase">Script example and testcase arguments</a>.</td>
+</tr>
+<tr>
+<td><code>discard</code></td>
+<td>Drops an incomplete step. Add <code>--retry</code> instead to repeat it after fixing the cause.</td>
+</tr>
+</tbody>
+</table>
+<p>Give the Wi-Fi password with <code>--password '&lt;wifi-password&gt;'</code> on the <code>clients</code> command, or set it once in each terminal as below. If neither is given, the script asks for it.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>cd lanforge-scripts/py-scripts/codex_toolbox
+export WIFI_PASSWORD=&#x27;&lt;wifi-password&gt;&#x27;
+</code></pre></div>
+<p><strong>Everything in one go</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code># Existing virtual stations + real laptops already on the SSID → all suites → all combinations → report
+python3 examples/workflow_api_example.py --run-id lab-001 --mgr 192.168.245.117 --upstream 1.1.eth3 \
+  --existing 1.1.sta0000,1.1.sta0001,1.1.sta0002,1.1.sta0003 \
+  --real test99-Latitude-5480,user-HP-ProBook-445R-G6,mackbooir02sAir,lanforges-MBP \
+  clients suites combinations report
+
+# New stations on the SSID + real laptops configured on the SSID first
+python3 examples/workflow_api_example.py --run-id lab-002 --mgr 192.168.245.117 --upstream 1.1.eth3 \
+  --stations 4 --radio 1.1.wiphy0 --ssid ASUS_70_GT6 \
+  --real test99-Latitude-5480,user-HP-ProBook-445R-G6 --connect_real \
+  clients suites combinations report
+</code></pre></div>
+<p><strong>Client sets only</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code># 8 new virtual stations across two radios (client set #1)
+python3 examples/workflow_api_example.py --run-id lab-003 --mgr 192.168.245.117 \
+  --stations 8 --radio 1.1.wiphy0,1.1.wiphy1 --ssid ASUS_70_GT6 clients
+
+# Real devices already connected, saved by name (client set #1 of a new run ID)
+python3 examples/workflow_api_example.py --run-id lab-004 --mgr 192.168.245.117 \
+  --real test99-Latitude-5480,lanforges-MBP clients
+</code></pre></div>
+<p><strong>Suites on the saved client sets</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code># All 9 suites, with 2 Mbps upload per client and 5 Mbps multicast
+python3 examples/workflow_api_example.py --run-id lab-003 --upstream 1.1.eth3 --upload 2M --mcast_rate 5M suites
+</code></pre></div>
+<p><strong>Single tests, in parallel or in series</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 --upstream 1.1.eth3 tcp udp multicast --create_only  # CXs only, run later
+python3 examples/workflow_api_example.py --run-id lab-002 --upstream 1.1.eth3 tcp udp multicast --parallel   # one round, all three together
+python3 examples/workflow_api_example.py --run-id lab-002 --upstream 1.1.eth3 tcp udp multicast --series     # three rounds, one test each
+python3 examples/workflow_api_example.py --run-id lab-002 http ftp --series --duration 60s                     # each L4 test alone, 60 s
+python3 examples/workflow_api_example.py --run-id lab-002 udp --port_reset --reset_clients 1,5 --duration 90s  # udp while clients 1 and 5 are reset
+python3 examples/workflow_api_example.py --run-id lab-002 tcp udp qos mcast http ftp ping --series report      # every test alone, then a report
+</code></pre></div>
+<p><strong>Named combinations</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-003 tcp-ping                              # tcp + ping
+python3 examples/workflow_api_example.py --run-id lab-003 l3 l4 --duration 60s --interval 1     # two rounds, 60 s each
+python3 examples/workflow_api_example.py --run-id lab-003 ipv6                                  # tcp6 + udp6
+python3 examples/workflow_api_example.py --run-id lab-003 ping-reset \
+  --reset_clients 1,5 --reset_count 3 --reset_interval 20 --reset_timeout 60 --duration 120s    # reset clients 1 and 5 three times
+python3 examples/workflow_api_example.py --run-id lab-003 all --duration 5m --interval 5        # every suite + port reset, 5 minutes
+python3 examples/workflow_api_example.py --run-id lab-003 combinations                          # all six rounds in order
+</code></pre></div>
+<p><strong>Report, read back, and recovery</strong></p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-003 report info     # report every round, then show everything saved
+python3 examples/workflow_api_example.py --run-id lab-003 --retry l3      # a round stopped partway: fix the cause, repeat it
+python3 examples/workflow_api_example.py --run-id lab-003 discard         # or drop the stopped step and go on
+python3 examples/workflow_api_example.py --run-id asus-num-001 info       # read back any earlier run ID
+</code></pre></div>
+<p>Notes:</p>
+<ul>
+<li><code>--mgr</code> is needed only on the first call of a run ID. <code>--upstream</code> is needed for <code>suites</code>.</li>
+<li><code>clients</code> is skipped when the run ID already has client sets, and a suite is never created twice, so a command can be rerun safely. Each rerun adds new rounds.</li>
+<li>Actions and options can be given in any order.</li>
+<li><code>--duration</code> applies to every round in that call. Port-reset rounds default to 90 s. Keep <code>--reset_interval</code> shorter than <code>--duration</code>.</li>
+<li><code>--reset_clients</code> are client positions in the round, as <code>lf clients</code> numbers them across the sets (1–4 = set #1, 5–8 = set #2 in these examples).</li>
+</ul>
+<h3 id="workflow-commands-9-example-results">9. Example results</h3>
+<p>These are the results of the run above on <code>192.168.245.117</code>, on 2026-12-14.</p>
+<table>
+<thead>
+<tr>
+<th>Round</th>
+<th>Combination</th>
+<th>Clients</th>
+<th>Passed</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>#1</td>
+<td>tcp + ping</td>
+<td>8</td>
+<td>16/16 (100%)</td>
+<td></td>
+</tr>
+<tr>
+<td>#2</td>
+<td>udp, clients 1, 2, 5, 6</td>
+<td>4</td>
+<td>4/4 (100%)</td>
+<td></td>
+</tr>
+<tr>
+<td>#3</td>
+<td>L3 IPv4: tcp, udp, qos, mcast</td>
+<td>8</td>
+<td>29/57 (50.9%)</td>
+<td>57 endpoints at once: virtual-station uploads starved, QoS BK and BE lost to VO and VI, multicast 9/9</td>
+</tr>
+<tr>
+<td>#4</td>
+<td>L4: http, ftp</td>
+<td>8</td>
+<td>14/16 (87.5%)</td>
+<td>Only the test99 laptop completed no URLs</td>
+</tr>
+<tr>
+<td>#5</td>
+<td>ping + port reset</td>
+<td>8</td>
+<td>8/10 (80%)</td>
+<td>sta0000 reconnected in 6.6 s and 9.8 s. The test99 laptop took longer than <code>--reset_timeout 20</code></td>
+</tr>
+<tr>
+<td>#6</td>
+<td>L3 IPv6: tcp6, udp6</td>
+<td>8</td>
+<td>11/16 (68.8%)</td>
+<td>Clients have link-local IPv6 only</td>
+</tr>
+<tr>
+<td>#7</td>
+<td>every suite + port reset</td>
+<td>8</td>
+<td>32/99 (32.3%)</td>
+<td>97 endpoints at once. VO and VI 6/8, mcast 6/8, http 4/8; tcp, ftp, ping, and tcp6 0/8. Both port-reset clients reconnected every time (sta0000 in 19.3 s and 25.6 s, test99 laptop in 21.8 s and 37.7 s)</td>
+</tr>
+</tbody>
+</table>
+<p>Report #3, the overall report, covers all seven rounds: 114 of 218 verdicts passed (52.3%), port resets 3 of 4. It is at <code>l3_l4_toolbox_results/workflows/asus-num-001/steps/report-3/attempt-1/report.html</code>. <code>lf info</code> prints every path.</p>
+<p>Each suite passes when it runs alone or with a few others (rounds #1, #2, #4). The low scores in rounds #3 and #7 measure what one AP can carry when 57 or 97 endpoints run at the same time. They are not script errors.</p>
+<h3 id="workflow-commands-other-managers-checked-on-2026-12-14">Other managers checked on 2026-12-14</h3>
+<table>
+<thead>
+<tr>
+<th>Manager</th>
+<th>Commands</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>10.28.3.103</code>, Robot_Testing</td>
+<td><code>clients --available</code>, then <code>stations --num 4 --radio 1.1.wiphy0,1.1.wiphy1 …</code> (run ID <code>robot-live-001</code>)</td>
+<td>4 stations created, but Robot_Testing was not broadcast (<code>CTRL-EVENT-NETWORK-NOT-FOUND</code>). The upstream there is <code>1.1.eth1</code>.</td>
+</tr>
+<tr>
+<td><code>10.28.3.23</code>, NETGEAR</td>
+<td><code>clients --available</code></td>
+<td>The host was unreachable, then its API was slow to come back. Its upstream is now <code>1.1.eth2</code>.</td>
+</tr>
+</tbody>
+</table>
+</article>
+<article id="script-walkthrough" class="reference-page" data-label="Script example and testcase arguments">
+<h2 class="page-title">Script example and testcase arguments</h2>
+<nav class="page-outline" aria-label="On this page"><a href="#script-walkthrough-end-to-end-example">End-to-end example</a> <a href="#script-walkthrough-arguments-for-each-testcase">Arguments for each testcase</a></nav>
+
+<p>This page has two sections:</p>
+<ul>
+<li><a href="#script-walkthrough-end-to-end-example">End-to-end example</a>: the <code>examples/workflow_api_example.py</code> commands used for run <code>lab-002</code>, in order.</li>
+<li><a href="#script-walkthrough-arguments-for-each-testcase">Arguments for each testcase</a>: every argument for each test, what the script sends, the toolbox defaults, and the script option that changes it.</li>
+</ul>
+<h3 id="script-walkthrough-end-to-end-example">End-to-end example</h3>
+<p>These are the commands used for run <code>lab-002</code> on 192.168.245.117 (SSID <code>ASUS_70_GT6</code>, upstream <code>1.1.eth3</code>) on 2026-12-14, in order: create and configure the clients, create CXs in two sets, start each set, and write the overall report. Run them from <code>lanforge-scripts/py-scripts/codex_toolbox</code>. Every command uses the same run ID. Only the first needs <code>--mgr</code> and the Wi-Fi password.</p>
+<p><code>--run-id</code> is optional:</p>
+<ul>
+<li>Without it, a call with the <code>clients</code> action starts a new run named by date and time, such as <code>run-20261214-213000</code>.</li>
+<li>Every other call continues the latest run.</li>
+<li>Each call prints <code>Run ID: …</code> first.</li>
+</ul>
+<p>These commands name the run <code>lab-002</code> so you can find it later.</p>
+<h4 id="script-walkthrough-1-create-and-configure-the-clients">1. Create and configure the clients</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 --mgr 192.168.245.117 \
+  --stations 4 --radio 1.1.wiphy0 --ssid ASUS_70_GT6 --password &#x27;&lt;wifi-password&gt;&#x27; \
+  --real test99-Latitude-5480,user-HP-ProBook-445R-G6 --connect_real \
+  clients
+</code></pre></div>
+<p>Replace <code>&lt;wifi-password&gt;</code> with the SSID's password. The commands the script prints show it masked. This command saved two client sets:</p>
+<ul>
+<li>Client set #1: 4 new virtual stations, <code>1.1.sta0004</code> to <code>1.1.sta0007</code>, on <code>1.1.wiphy0</code>.</li>
+<li>Client set #2: the two laptops, configured on <code>ASUS_70_GT6</code>: <code>1.93.wlan0</code> (test99-Latitude-5480) and <code>1.110.wlan0</code> (user-HP-ProBook-445R-G6).</li>
+</ul>
+<h4 id="script-walkthrough-2-create-cx-set-a">2. Create CX set A</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 --upstream 1.1.eth3 tcp udp multicast --create_only
+</code></pre></div>
+<p>This command created suites #1 tcp, #2 udp, and #3 mcast on both client sets, and kept them stopped.</p>
+<h4 id="script-walkthrough-3-create-cx-set-b">3. Create CX set B</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 --upstream 1.1.eth3 qos ftp http ping --create_only
+</code></pre></div>
+<p>This command created suites #4 qos, #5 ftp, #6 http, and #7 ping on both client sets, and kept them stopped.</p>
+<h4 id="script-walkthrough-4-start-set-b">4. Start set B</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 --upstream 1.1.eth3 qos ftp http ping
+</code></pre></div>
+<p>The CXs already existed, so this only ran them. Round #1 ran qos, ftp, http, and ping together for 30 s and passed 40 of 42 verdicts (95.2%). The test99 laptop completed no ftp or http URLs.</p>
+<h4 id="script-walkthrough-5-start-set-a">5. Start set A</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 tcp udp multicast
+</code></pre></div>
+<p>Round #2 ran tcp, udp, and mcast together for 30 s and passed 19 of 19 verdicts (100%).</p>
+<h4 id="script-walkthrough-6-create-the-overall-report">6. Create the overall report</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --run-id lab-002 report
+</code></pre></div>
+<div class="command-block"><div class="command-toolbar"><span>Example</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>Report #3 written
+.../l3_l4_toolbox_results/workflows/lab-002/steps/report-3/attempt-1/report.html
+</code></pre></div>
+<p>The overall report covers rounds #1 and #2: 59 of 61 verdicts passed (96.7%). The report folder also holds <code>overall_by_test.csv</code>, <code>overall_by_client.csv</code>, and <code>scenario_summary.csv</code>.</p>
+<p>To see everything saved under the run ID, run <code>python3 examples/workflow_api_example.py --run-id lab-002 info</code>.</p>
+<h3 id="script-walkthrough-arguments-for-each-testcase">Arguments for each testcase</h3>
+<p>Every example here is a <code>workflow_api_example.py</code> command. A test's settings apply when the script creates its suite. The tables below show:</p>
+<ul>
+<li><strong>Script sends</strong>: what the script uses when you give no option.</li>
+<li><strong>Toolbox default</strong>: what applies when nothing sets the argument.</li>
+<li><strong>Change it with</strong>: the script option that sets it.</li>
+</ul>
+<p>The examples leave out <code>--run-id</code>, so they apply to the latest run. Add <code>--run-id NAME</code> to choose one.</p>
+<p>Two script options carry the per-test settings, and both can be repeated:</p>
+<ul>
+<li><code>--l3 'TEST key=value ...'</code> for tcp, udp, qos, mcast, tcp6, and udp6.</li>
+<li><code>--l4 'TEST key=value ...'</code> for http and ftp.</li>
+</ul>
+<p>Their values replace the script's own for that test only. A test that is already saved is not created again. To create it again with other settings, add <code>--again</code>: the test gets a new suite number, and its round runs the new suite.</p>
+<h4 id="script-walkthrough-options-for-every-test">Options for every test</h4>
+<table>
+<thead>
+<tr>
+<th>Script option</th>
+<th>Default</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--upstream PORT</code></td>
+<td>none (required to create a suite)</td>
+<td>The wired LANforge port on the AP side, such as <code>1.1.eth3</code>. It is the traffic peer for L3 tests, the server for http and ftp, the default ping destination, and the multicast sender.</td>
+</tr>
+<tr>
+<td><code>--upload RATE</code></td>
+<td><code>1M</code></td>
+<td>Client-to-upstream rate per client for tcp, udp, qos, tcp6, and udp6 (unless <code>--l3</code> sets <code>upload</code>)</td>
+</tr>
+<tr>
+<td><code>--mcast_rate RATE</code></td>
+<td><code>1M</code></td>
+<td>Multicast sender rate</td>
+</tr>
+<tr>
+<td><code>--clients SETS</code></td>
+<td>every client set</td>
+<td>Client set numbers to create the suites on, such as <code>2</code></td>
+</tr>
+<tr>
+<td><code>--again</code></td>
+<td>off</td>
+<td>Create the tests named as new suites even when they are saved</td>
+</tr>
+<tr>
+<td><code>--create_only</code></td>
+<td>off</td>
+<td>Create the CXs of the tests named and run nothing</td>
+</tr>
+<tr>
+<td><code>--parallel</code> / <code>--series</code></td>
+<td><code>--parallel</code></td>
+<td>All tests named in one call as one round, or one round per test</td>
+</tr>
+<tr>
+<td><code>run</code> with <code>--suites NUMBERS</code></td>
+<td>every suite</td>
+<td>Action: one round of the saved suites by number, such as <code>--suites 1,8 run</code></td>
+</tr>
+<tr>
+<td><code>--duration TIME</code></td>
+<td><code>30s</code> (<code>90s</code> with <code>--port_reset</code>)</td>
+<td>Sampling time per round</td>
+</tr>
+<tr>
+<td><code>--interval SECONDS</code></td>
+<td><code>2</code></td>
+<td>Seconds between samples</td>
+</tr>
+<tr>
+<td><code>--select POSITIONS</code></td>
+<td>every client</td>
+<td>Client positions for the round, as numbered by <code>info</code> (such as <code>1,5</code>)</td>
+</tr>
+<tr>
+<td><code>--pass_pct PERCENT</code></td>
+<td><code>80</code></td>
+<td>Success threshold for each endpoint in the round</td>
+</tr>
+<tr>
+<td><code>--port_reset</code></td>
+<td>off</td>
+<td>Port-reset <code>--reset_clients</code> while the round runs</td>
+</tr>
+<tr>
+<td><code>--reset_clients POSITIONS</code></td>
+<td><code>1</code></td>
+<td>Client positions to reset</td>
+</tr>
+<tr>
+<td><code>--reset_count N</code></td>
+<td><code>2</code></td>
+<td>Resets per client</td>
+</tr>
+<tr>
+<td><code>--reset_interval SECONDS</code></td>
+<td><code>20</code></td>
+<td>Seconds before each reset</td>
+</tr>
+<tr>
+<td><code>--reset_timeout SECONDS</code></td>
+<td><code>60</code></td>
+<td>Seconds a client has to reconnect; later counts as a failed reset</td>
+</tr>
+</tbody>
+</table>
+<h4 id="script-walkthrough-tcp">tcp</h4>
+<p>IPv4 TCP traffic between each client and <code>--upstream</code>: 1 endpoint per client.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>download</code></td>
+<td><code>5M</code></td>
+<td><code>1M</code></td>
+<td><code>--l3 'tcp download=20M'</code></td>
+<td>Upstream-to-client rate per client. <code>0</code> turns the direction off; a range such as <code>500K-2M</code> varies it.</td>
+</tr>
+<tr>
+<td><code>upload</code></td>
+<td><code>--upload</code> (<code>1M</code>)</td>
+<td><code>1M</code></td>
+<td><code>--upload 2M</code> or <code>--l3 'tcp upload=2M'</code></td>
+<td>Client-to-upstream rate per client</td>
+</tr>
+<tr>
+<td><code>multiconn</code></td>
+<td>not set</td>
+<td><code>10</code></td>
+<td><code>--l3 'tcp multiconn=4'</code></td>
+<td>TCP connections per endpoint</td>
+</tr>
+<tr>
+<td><code>multiendp</code></td>
+<td>not set</td>
+<td><code>1</code></td>
+<td><code>--l3 'tcp multiendp=2'</code></td>
+<td>Endpoints per client for each ToS value</td>
+</tr>
+<tr>
+<td><code>tos</code></td>
+<td>not set</td>
+<td>normal marking</td>
+<td><code>--l3 'tcp tos=VI'</code></td>
+<td><code>BE,BK,VI,VO</code> or numeric values such as <code>184</code></td>
+</tr>
+<tr>
+<td><code>ttl</code>, <code>payload_pattern</code>, <code>use_checksum</code></td>
+<td>not set</td>
+<td>unset</td>
+<td><code>--l3 'tcp ttl=64'</code></td>
+<td>Endpoint settings passed to LANforge</td>
+</tr>
+</tbody>
+</table>
+<p>Scored on received rate against configured rate in each direction; the worse direction counts.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 tcp                                         # script settings
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --l3 &#x27;tcp download=20M upload=2M multiconn=4&#x27; tcp --again
+</code></pre></div>
+<h4 id="script-walkthrough-udp">udp</h4>
+<p>IPv4 UDP traffic between each client and <code>--upstream</code>: 1 endpoint per client.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>download</code></td>
+<td><code>2M</code></td>
+<td><code>1M</code></td>
+<td><code>--l3 'udp download=10M'</code></td>
+<td>Upstream-to-client rate per client</td>
+</tr>
+<tr>
+<td><code>upload</code></td>
+<td><code>--upload</code> (<code>1M</code>)</td>
+<td><code>1M</code></td>
+<td><code>--upload 0</code> or <code>--l3 'udp upload=0'</code></td>
+<td>Client-to-upstream rate per client; <code>0</code> turns it off</td>
+</tr>
+<tr>
+<td><code>multiendp</code></td>
+<td>not set</td>
+<td><code>1</code></td>
+<td><code>--l3 'udp multiendp=2'</code></td>
+<td>Endpoints per client for each ToS value</td>
+</tr>
+<tr>
+<td><code>tos</code></td>
+<td>not set</td>
+<td>normal marking</td>
+<td><code>--l3 'udp tos=VO'</code></td>
+<td><code>BE,BK,VI,VO</code> or numeric values</td>
+</tr>
+<tr>
+<td><code>ttl</code>, <code>payload_pattern</code>, <code>use_checksum</code></td>
+<td>not set</td>
+<td>unset</td>
+<td><code>--l3 'udp payload_pattern=random'</code></td>
+<td>Endpoint settings passed to LANforge</td>
+</tr>
+</tbody>
+</table>
+<p>Scored on received rate against offered rate in each direction; the worse direction counts.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 udp
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --l3 &#x27;udp download=10M upload=0 tos=VO&#x27; udp --again
+</code></pre></div>
+<h4 id="script-walkthrough-qos">qos</h4>
+<p>UDP traffic in four Wi-Fi access categories: 4 endpoints per client, one for each ToS value.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tos</code></td>
+<td><code>VO,VI,BE,BK</code></td>
+<td><code>VO,VI,BE,BK</code></td>
+<td><code>--l3 'qos tos=VO,VI'</code></td>
+<td>Access categories; one endpoint for each</td>
+</tr>
+<tr>
+<td><code>download</code></td>
+<td><code>2M</code></td>
+<td><code>1M</code></td>
+<td><code>--l3 'qos download=8M'</code></td>
+<td>Upstream-to-client rate per client</td>
+</tr>
+<tr>
+<td><code>upload</code></td>
+<td><code>--upload</code> (<code>1M</code>)</td>
+<td><code>1M</code></td>
+<td><code>--l3 'qos upload=1M'</code></td>
+<td>Client-to-upstream rate per client</td>
+</tr>
+<tr>
+<td><code>multiendp</code></td>
+<td>not set</td>
+<td><code>1</code></td>
+<td><code>--l3 'qos multiendp=2'</code></td>
+<td>Endpoints per client for each ToS value</td>
+</tr>
+<tr>
+<td><code>proto</code></td>
+<td>not set</td>
+<td><code>udp</code></td>
+<td><code>--l3 'qos proto=tcp'</code></td>
+<td>Traffic protocol for the access categories</td>
+</tr>
+<tr>
+<td><code>multiconn</code></td>
+<td>not set</td>
+<td><code>1</code></td>
+<td><code>--l3 'qos multiconn=2'</code></td>
+<td>TCP connections per endpoint, with <code>proto=tcp</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each access category is scored on its own endpoint. The report shows <code>qos-VO</code>, <code>qos-VI</code>, <code>qos-BE</code>, and <code>qos-BK</code> separately.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 qos
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --l3 &#x27;qos tos=VO,VI multiendp=2 download=8M&#x27; qos --again
+</code></pre></div>
+<h4 id="script-walkthrough-mcast-or-multicast">mcast (or multicast)</h4>
+<p>One multicast sender on <code>--upstream</code> and one receiver on each client. The sender is counted as an endpoint and shown as the multicast sender in the overall report.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mcast_rate</code></td>
+<td><code>--mcast_rate</code> (<code>1M</code>)</td>
+<td><code>1M</code></td>
+<td><code>--mcast_rate 2M</code></td>
+<td>Sender rate, fixed or a range such as <code>1M-4M</code></td>
+</tr>
+<tr>
+<td><code>mcast_group</code></td>
+<td>not set</td>
+<td><code>224.9.9.9</code></td>
+<td><code>--mcast_group 239.1.2.3</code></td>
+<td>Multicast group</td>
+</tr>
+<tr>
+<td><code>mcast_port</code></td>
+<td>not set</td>
+<td><code>9999</code></td>
+<td><code>--mcast_port 5000</code></td>
+<td>UDP destination port</td>
+</tr>
+<tr>
+<td><code>multicast_tos</code></td>
+<td>not set</td>
+<td><code>VO</code></td>
+<td><code>--multicast_tos VI</code></td>
+<td>One marking for the sender and receivers</td>
+</tr>
+<tr>
+<td><code>ttl</code></td>
+<td>not set</td>
+<td><code>32</code></td>
+<td><code>--l3 'mcast ttl=8'</code></td>
+<td>Multicast time to live</td>
+</tr>
+</tbody>
+</table>
+<p>Scored on each receiver's rate against the sender rate.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 multicast
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --mcast_rate 2M --mcast_group 239.1.2.3 --mcast_port 5000 --multicast_tos VI multicast --again
+</code></pre></div>
+<h4 id="script-walkthrough-http">http</h4>
+<p>HTTP transfers from the LANforge upstream web service: 1 endpoint per client.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>url_rate</code></td>
+<td><code>120</code></td>
+<td><code>600</code></td>
+<td><code>--l4 'http url_rate=60'</code></td>
+<td>Requests per 10 minutes</td>
+</tr>
+<tr>
+<td><code>dir</code></td>
+<td>not set</td>
+<td><code>dl</code></td>
+<td><code>--l4 'http dir=ul'</code></td>
+<td><code>dl</code> downloads to the client, <code>ul</code> uploads from it</td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>not set</td>
+<td><code>/</code></td>
+<td><code>--l4 'http path=/index.html'</code></td>
+<td>Path on the upstream server</td>
+</tr>
+<tr>
+<td><code>url</code></td>
+<td>not set</td>
+<td>built from <code>--upstream</code> and <code>path</code></td>
+<td><code>--l4 &quot;http url='dl https://example.com/ /dev/null'&quot;</code></td>
+<td>A full request; quote a value that has spaces</td>
+</tr>
+<tr>
+<td><code>max_speed</code></td>
+<td>not set</td>
+<td><code>0</code> (unlimited)</td>
+<td><code>--l4 'http max_speed=5000000'</code></td>
+<td>Speed limit in bits per second</td>
+</tr>
+<tr>
+<td><code>min_rate</code></td>
+<td>not set</td>
+<td>none</td>
+<td><code>--l4 'http min_rate=1000000'</code></td>
+<td>Minimum bits per second used to score the endpoint</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td>not set</td>
+<td><code>10000</code></td>
+<td><code>--l4 'http timeout=5000'</code></td>
+<td>Connection timeout in milliseconds</td>
+</tr>
+</tbody>
+</table>
+<p>Scored on completed URLs and transferred bytes; the <code>basis</code> column of the summary CSV shows what was used.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 http
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --l4 &#x27;http url_rate=60 path=/index.html&#x27; http --again
+</code></pre></div>
+<h4 id="script-walkthrough-ftp">ftp</h4>
+<p>FTP transfers from the LANforge upstream FTP service: 1 endpoint per client.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>url_rate</code></td>
+<td><code>60</code></td>
+<td><code>600</code></td>
+<td><code>--l4 'ftp url_rate=30'</code></td>
+<td>Requests per 10 minutes</td>
+</tr>
+<tr>
+<td><code>file_size</code></td>
+<td>not set</td>
+<td>keeps the existing file, or creates 2 MB</td>
+<td><code>--file_size 10MB</code></td>
+<td>Recreates the test file on the upstream host at this size</td>
+</tr>
+<tr>
+<td><code>dir</code></td>
+<td>not set</td>
+<td><code>dl</code></td>
+<td><code>--l4 'ftp dir=ul'</code></td>
+<td><code>dl</code> downloads to the client, <code>ul</code> uploads from it</td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>not set</td>
+<td><code>/ftp_test.txt</code></td>
+<td><code>--l4 'ftp path=/big.bin'</code></td>
+<td>File on the FTP server</td>
+</tr>
+<tr>
+<td><code>url</code></td>
+<td>not set</td>
+<td>built from the upstream address, login, and path</td>
+<td><code>--l4 &quot;ftp url='dl ftp://192.0.2.50/lab.bin /dev/null'&quot;</code></td>
+<td>A full request</td>
+</tr>
+<tr>
+<td><code>max_speed</code></td>
+<td>not set</td>
+<td><code>0</code> (unlimited)</td>
+<td><code>--l4 'ftp max_speed=5000000'</code></td>
+<td>Speed limit in bits per second</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td>not set</td>
+<td><code>10000</code></td>
+<td><code>--l4 'ftp timeout=5000'</code></td>
+<td>Connection timeout in milliseconds</td>
+</tr>
+</tbody>
+</table>
+<p>Scored on completed URLs and transferred bytes (bytes read for a download, bytes written for an upload).</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 ftp
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --file_size 10MB --l4 &#x27;ftp url_rate=30&#x27; ftp --again
+</code></pre></div>
+<h4 id="script-walkthrough-ping">ping</h4>
+<p>Ping from each client: 1 endpoint per client, shown in the Generic tab of the LANforge GUI.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ping_dest</code></td>
+<td>not set</td>
+<td>the IP address of <code>--upstream</code></td>
+<td><code>--ping_dest 192.168.50.1</code></td>
+<td>Destination host or IP address</td>
+</tr>
+<tr>
+<td><code>ping_interval</code></td>
+<td>not set</td>
+<td><code>1</code></td>
+<td><code>--ping_interval 0.5</code></td>
+<td>Seconds between pings</td>
+</tr>
+<tr>
+<td><code>pass_pct</code></td>
+<td>not set</td>
+<td><code>80</code></td>
+<td><code>--pass_pct 95</code> (on the round)</td>
+<td>Required percentage of replies</td>
+</tr>
+</tbody>
+</table>
+<p>Scored on replies against pings sent; the report also gives the round-trip time.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 ping
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --ping_dest 192.168.50.1 --ping_interval 0.5 --pass_pct 95 ping --again
+</code></pre></div>
+<h4 id="script-walkthrough-tcp6">tcp6</h4>
+<p>Same as tcp, over IPv6: 1 endpoint per client. The clients and the upstream port need usable IPv6 addresses; on lab-002's network they had link-local addresses only.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>download</code></td>
+<td><code>5M</code></td>
+<td><code>1M</code></td>
+<td><code>--l3 'tcp6 download=10M'</code></td>
+<td>Upstream-to-client rate per client</td>
+</tr>
+<tr>
+<td><code>upload</code></td>
+<td><code>--upload</code> (<code>1M</code>)</td>
+<td><code>1M</code></td>
+<td><code>--l3 'tcp6 upload=2M'</code></td>
+<td>Client-to-upstream rate per client</td>
+</tr>
+<tr>
+<td><code>multiconn</code></td>
+<td>not set</td>
+<td><code>10</code></td>
+<td><code>--l3 'tcp6 multiconn=4'</code></td>
+<td>TCP connections per endpoint</td>
+</tr>
+<tr>
+<td><code>multiendp</code>, <code>tos</code>, <code>ttl</code></td>
+<td>not set</td>
+<td>as tcp</td>
+<td><code>--l3 'tcp6 tos=VI'</code></td>
+<td>As tcp</td>
+</tr>
+</tbody>
+</table>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 tcp6
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --l3 &#x27;tcp6 download=10M multiconn=4&#x27; tcp6 --again
+</code></pre></div>
+<h4 id="script-walkthrough-udp6">udp6</h4>
+<p>Same as udp, over IPv6: 1 endpoint per client. It has the same IPv6 address requirement as tcp6.</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Script sends</th>
+<th>Toolbox default</th>
+<th>Change it with</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>download</code></td>
+<td><code>2M</code></td>
+<td><code>1M</code></td>
+<td><code>--l3 'udp6 download=5M'</code></td>
+<td>Upstream-to-client rate per client</td>
+</tr>
+<tr>
+<td><code>upload</code></td>
+<td><code>--upload</code> (<code>1M</code>)</td>
+<td><code>1M</code></td>
+<td><code>--l3 'udp6 upload=0'</code></td>
+<td>Client-to-upstream rate per client</td>
+</tr>
+<tr>
+<td><code>multiendp</code>, <code>tos</code>, <code>ttl</code></td>
+<td>not set</td>
+<td>as udp</td>
+<td><code>--l3 'udp6 tos=VO'</code></td>
+<td>As udp</td>
+</tr>
+</tbody>
+</table>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/workflow_api_example.py --upstream 1.1.eth3 udp6
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --l3 &#x27;udp6 download=5M upload=0&#x27; udp6 --again
+</code></pre></div>
+<h4 id="script-walkthrough-several-tests-client-sets-and-suite-numbers">Several tests, client sets, and suite numbers</h4>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code># Settings for several tests at once: repeat --l3 / --l4, one per test
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 \
+  --l3 &#x27;tcp download=20M&#x27; --l3 &#x27;udp download=10M&#x27; --l4 &#x27;http url_rate=60&#x27; tcp udp http --again --create_only
+
+# CXs on client set #2 only (the real laptops), then run them
+python3 examples/workflow_api_example.py --upstream 1.1.eth3 --clients 2 tcp --again
+
+# One round of chosen saved suites by number, on clients 1 and 5 only, with a 90% threshold
+python3 examples/workflow_api_example.py --suites 1,8 --select 1,5 --pass_pct 90 run
+
+# Several tests in one round, one round each, or with port reset
+python3 examples/workflow_api_example.py tcp udp multicast
+python3 examples/workflow_api_example.py tcp udp multicast --series
+python3 examples/workflow_api_example.py ping --port_reset --reset_clients 1,5
+</code></pre></div>
+<p>After <code>--again</code>, two suites run the same test. Run either one by its number with <code>--suites N run</code>; <code>info</code> lists every suite number.</p>
+</article>
+<article id="toolbox-steps" class="reference-page" data-label="One step per command, with name files">
+<h2 class="page-title">One step per command, with name files</h2>
+<nav class="page-outline" aria-label="On this page"><a href="#toolbox-steps-example">Example</a> <a href="#toolbox-steps-name-lists">Name lists</a> <a href="#toolbox-steps-steps-and-options">Steps and options</a></nav>
+
+<p><code>examples/toolbox_steps.py</code> runs one LANforge step per call: create stations, create CXs, start, sample, stop, and clean up. Each step that creates something saves the names to a plain text file with <code>--out_file</code>. Later steps read that file with <code>@file</code>. You can make your own changes to the AP or the environment between any two steps.</p>
+<p>There is no run ID, numbering, or saved state; the text files are the only link between steps. Use <a href="#script-walkthrough">Script example and testcase arguments</a> instead when you want numbered suites, several rounds, and one overall report.</p>
+<h3 id="toolbox-steps-example">Example</h3>
+<p>Run from <code>lanforge-scripts/py-scripts/codex_toolbox</code>.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>TB=&quot;python3 examples/toolbox_steps.py --mgr 192.168.50.103&quot;
+
+# Step 1: create a station and save its name
+$TB create_stations --radio 1.1.wiphy3 --num_stations 1 --ssid ax1800_2g \
+    --passwd &#x27;&lt;wifi-password&gt;&#x27; --security wpa2 --replace --out_file stations.txt
+
+# Step 2: your own changes to the AP / environment go here
+
+# Step 3: create UDP CXs from the upstream port to the stations
+$TB create_cx --upstream 1.1.eth2 --stations @stations.txt \
+    --traffic_type lf_udp --rate_down 10M --rate_up 1M --out_file cxs.txt
+
+# Step 4: run traffic and collect 20 seconds of stats to CSV
+$TB start_cx --cx @cxs.txt
+$TB monitor --cx @cxs.txt --stations @stations.txt --duration 20 --csv_dir ./out --tag run1
+$TB stop_cx --cx @cxs.txt
+
+# Optional cleanup
+$TB del_cx --cx @cxs.txt
+$TB del_stations --stations @stations.txt
+</code></pre></div>
+<p>After step 1, <code>stations.txt</code> holds one name per line, such as <code>1.1.sta0000</code>. After step 3, <code>cxs.txt</code> holds the CX names, such as <code>1_sta0000_udp_l3</code>. Step 4 writes <code>./out/run1.csv</code> and its HTML report in <code>./out</code>.</p>
+<h3 id="toolbox-steps-name-lists">Name lists</h3>
+<p><code>--stations</code> and <code>--cx</code> take any of these:</p>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Names separated by commas</td>
+<td><code>--stations 1.1.sta0000,1.1.sta0001</code></td>
+</tr>
+<tr>
+<td>A file, one name per line (<code>#</code> starts a comment)</td>
+<td><code>--stations @stations.txt</code></td>
+</tr>
+<tr>
+<td>Both</td>
+<td><code>--stations @stations.txt,1.1.sta0009</code></td>
+</tr>
+</tbody>
+</table>
+<p>Every step acts only on the names given. No step starts, stops, or deletes anything else on the manager.</p>
+<h3 id="toolbox-steps-steps-and-options">Steps and options</h3>
+<p>Options common to all steps go before the step name:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--mgr</code></td>
+<td><code>localhost</code></td>
+<td>LANforge manager</td>
+</tr>
+<tr>
+<td><code>--mgr_port</code></td>
+<td><code>8080</code></td>
+<td>LANforge JSON API port</td>
+</tr>
+<tr>
+<td><code>--log_level</code></td>
+<td><code>info</code></td>
+<td><code>debug</code>, <code>info</code>, or <code>warning</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="toolbox-steps-create_stations">create_stations</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--radio</code></td>
+<td>the radio plan picks</td>
+<td>Radio or radios, such as <code>1.1.wiphy3</code> or <code>1.1.wiphy0,1.1.wiphy1</code></td>
+</tr>
+<tr>
+<td><code>--num_stations</code></td>
+<td><code>1</code></td>
+<td>How many stations to create</td>
+</tr>
+<tr>
+<td><code>--ssid</code></td>
+<td>required</td>
+<td>Network to join</td>
+</tr>
+<tr>
+<td><code>--passwd</code></td>
+<td>none</td>
+<td>Wi-Fi password; leave it out for <code>open</code></td>
+</tr>
+<tr>
+<td><code>--security</code></td>
+<td><code>wpa2</code></td>
+<td><code>open</code>, <code>wpa2</code>, <code>wpa3</code>, and the other toolbox security names</td>
+</tr>
+<tr>
+<td><code>--replace</code></td>
+<td>off</td>
+<td>First delete the stations that <code>--out_file</code> lists from the last run, by exact name, with their traffic</td>
+</tr>
+<tr>
+<td><code>--out_file</code></td>
+<td>none</td>
+<td>File to save the station names in, one per line</td>
+</tr>
+</tbody>
+</table>
+<p>Station names are the next free ones on the radio, such as <code>sta0000</code>. The script prints them either way.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/toolbox_steps.py --mgr 192.168.50.103 create_stations --radio 1.1.wiphy0,1.1.wiphy1 \
+    --num_stations 8 --ssid ax1800_5g --passwd &#x27;&lt;wifi-password&gt;&#x27; --security wpa3 --out_file stations.txt
+</code></pre></div>
+<h4 id="toolbox-steps-create_cx">create_cx</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--stations</code></td>
+<td>required</td>
+<td>Clients to create traffic on: names or <code>@file</code>. Real clients work too, by port or device name.</td>
+</tr>
+<tr>
+<td><code>--upstream</code></td>
+<td>none</td>
+<td>Wired port on the AP side, such as <code>1.1.eth2</code></td>
+</tr>
+<tr>
+<td><code>--traffic_type</code></td>
+<td><code>lf_udp</code></td>
+<td><code>lf_udp</code>, <code>lf_tcp</code>, <code>lf_udp6</code>, <code>lf_tcp6</code>, or a toolbox test: <code>qos</code>, <code>mcast</code>, <code>http</code>, <code>ftp</code>, <code>ping</code></td>
+</tr>
+<tr>
+<td><code>--rate_down</code></td>
+<td><code>1M</code></td>
+<td>Upstream-to-station rate per station</td>
+</tr>
+<tr>
+<td><code>--rate_up</code></td>
+<td><code>1M</code></td>
+<td>Station-to-upstream rate per station; <code>0</code> turns it off</td>
+</tr>
+<tr>
+<td><code>--out_file</code></td>
+<td>none</td>
+<td>File to save the CX names in, one per line</td>
+</tr>
+</tbody>
+</table>
+<p>Any other option is passed to the toolbox's traffic settings, such as <code>--multicon 4</code>, <code>--tos VO,VI</code>, <code>--cx_cnt 2</code>, <code>--url_rate 60</code>, or <code>--ping_dest 192.168.50.1</code>. The CXs are created stopped.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/toolbox_steps.py --mgr 192.168.50.103 create_cx --upstream 1.1.eth2 --stations @stations.txt \
+    --traffic_type lf_tcp --rate_down 20M --rate_up 2M --multicon 4 --out_file tcp_cxs.txt
+python3 examples/toolbox_steps.py --mgr 192.168.50.103 create_cx --upstream 1.1.eth2 --stations @stations.txt \
+    --traffic_type qos --rate_down 2M --tos VO,VI,BE,BK --out_file qos_cxs.txt
+python3 examples/toolbox_steps.py --mgr 192.168.50.103 create_cx --upstream 1.1.eth2 --stations @stations.txt \
+    --traffic_type http --url_rate 60 --out_file http_cxs.txt
+</code></pre></div>
+<h4 id="toolbox-steps-start_cx-stop_cx-del_cx">start_cx, stop_cx, del_cx</h4>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Option</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>start_cx</code></td>
+<td><code>--cx</code> (required)</td>
+<td>Starts the CXs</td>
+</tr>
+<tr>
+<td><code>stop_cx</code></td>
+<td><code>--cx</code> (required)</td>
+<td>Stops the CXs</td>
+</tr>
+<tr>
+<td><code>del_cx</code></td>
+<td><code>--cx</code> (required)</td>
+<td>Stops, then deletes the CXs</td>
+</tr>
+</tbody>
+</table>
+<p>Several CX files can run together: <code>--cx @tcp_cxs.txt,@qos_cxs.txt</code>.</p>
+<h4 id="toolbox-steps-monitor">monitor</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>What it sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--cx</code></td>
+<td>required</td>
+<td>CXs to sample</td>
+</tr>
+<tr>
+<td><code>--stations</code></td>
+<td>none</td>
+<td>Stations to sample too, for Port Manager and Wi-Fi stats</td>
+</tr>
+<tr>
+<td><code>--duration</code></td>
+<td><code>30</code></td>
+<td>Seconds, or <code>30s</code> / <code>5m</code></td>
+</tr>
+<tr>
+<td><code>--interval</code></td>
+<td><code>2</code></td>
+<td>Seconds between samples</td>
+</tr>
+<tr>
+<td><code>--csv_dir</code></td>
+<td><code>.</code></td>
+<td>Folder for the CSV and the report</td>
+</tr>
+<tr>
+<td><code>--tag</code></td>
+<td><code>monitor</code></td>
+<td>CSV name: <code>&lt;tag&gt;.csv</code></td>
+</tr>
+<tr>
+<td><code>--no_report</code></td>
+<td>off</td>
+<td>Write the CSV only, without the HTML report</td>
+</tr>
+</tbody>
+</table>
+<p><code>monitor</code> samples only; it does not start or stop the CXs. Other toolbox sampling options pass through, such as <code>--no_probe</code> or <code>--detailed_csv</code>.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 examples/toolbox_steps.py --mgr 192.168.50.103 monitor --cx @tcp_cxs.txt,@qos_cxs.txt \
+    --stations @stations.txt --duration 2m --interval 1 --csv_dir ./out --tag tcp_qos
+</code></pre></div>
+<h4 id="toolbox-steps-del_stations">del_stations</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--stations</code> (required)</td>
+<td>Deletes these virtual stations and every CX on them, by exact name</td>
+</tr>
+</tbody>
+</table>
+<p><code>del_stations</code> refuses anything that is not a virtual station, such as a real laptop's <code>1.93.wlan0</code>. It deletes nothing in that case.</p>
+</article>
 <article id="test-cases" class="reference-page" data-label="All test cases">
 <h2 class="page-title">Test case CLI options</h2>
 <nav class="page-outline" aria-label="On this page"><a href="#test-cases-client-creation-and-configuration">Client creation and configuration</a> <a href="#test-cases-choose-a-test-case">Choose a test case</a></nav>
@@ -393,7 +2238,7 @@ python3 tools/toolbox_check.py
 <p><a href="#overview-test-suite-plan">Test Suite Plan</a> · <a href="#overview-station-replacement-plan">Station Replacement Plan</a></p>
 <h3 id="test-cases-client-creation-and-configuration">Client creation and configuration</h3>
 <ul>
-<li><a href="#clients-find-clients-and-create-stations">Create a virtual station</a> · <a href="#clients-run-at-maximum-client-count">Fill available station slots</a> · <a href="#clients-replace-virtual-stations">Replace existing virtual stations</a></li>
+<li><a href="#clients-find-clients-and-create-stations">Create a virtual station</a> · <a href="#overview-create-clients-on-a-specific-radio">Choose a specific radio and station count</a> · <a href="#clients-run-at-maximum-client-count">Fill available station slots</a> · <a href="#clients-replace-virtual-stations">Replace existing virtual stations</a></li>
 <li><a href="#clients-configure-existing-clients">Configure existing clients</a> · <a href="#clients-configure-real-devices-by-name">Configure real laptops and phones</a> · <a href="#clients-configure-enterprise-wi-fi">Configure Enterprise Wi-Fi</a></li>
 <li><a href="#clients-create-a-group">Create a group</a> · <a href="#clients-create-a-wi-fi-profile">Create a Wi-Fi profile</a> · <a href="#clients-use-a-saved-group-and-profile">Use a saved group and profile</a></li>
 </ul>
@@ -1593,7 +3438,7 @@ python3 tools/toolbox_check.py
 </article>
 <article id="common" class="reference-page" data-label="Options and defaults">
 <h2 class="page-title">Shared CLI options</h2>
-<nav class="page-outline" aria-label="On this page"><a href="#common-shell-setup">Shell setup</a> <a href="#common-configure-an-ssid">Configure an SSID</a> <a href="#common-run-and-client-options">Run and client options</a> <a href="#common-sampling-and-results">Sampling and results</a> <a href="#common-expected-outputs">Expected outputs</a> <a href="#common-layer-3-overrides">Layer 3 overrides</a> <a href="#common-layer-4-overrides">Layer 4 overrides</a></nav>
+<nav class="page-outline" aria-label="On this page"><a href="#common-shell-setup">Shell setup</a> <a href="#common-configure-an-ssid">Configure an SSID</a> <a href="#common-run-and-client-options">Run and client options</a> <a href="#common-sampling-and-results">Sampling and results</a> <a href="#common-csv-data-collection">CSV data collection</a> <a href="#common-rebuild-a-report-from-saved-csvs">Rebuild a report from saved CSVs</a> <a href="#common-expected-outputs">Expected outputs</a> <a href="#common-layer-3-overrides">Layer 3 overrides</a> <a href="#common-layer-4-overrides">Layer 4 overrides</a></nav>
 
 <h3 id="common-shell-setup">Shell setup</h3>
 <p>From the repository root, change to the toolbox directory.</p>
@@ -1830,6 +3675,92 @@ python3 tools/toolbox_check.py
 <li><code>--no_probe</code> — Skip extended probe statistics. Off by default. Extended probe collection is currently disabled.</li>
 <li><code>--no_report</code> — Skip HTML reports. Off by default.</li>
 </ul>
+<h3 id="common-csv-data-collection">CSV data collection</h3>
+<p>The Toolbox samples during the monitoring window. By default it aims for one sample per second and writes buffered rows about every 60 seconds and at the end. The actual spacing can be longer when a LANforge statistics query takes longer than the sampling interval. Use the <code>timestamp</code> column to check the spacing.</p>
+<table>
+<thead>
+<tr>
+<th>CSV</th>
+<th>What it records</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&lt;stem&gt;.csv</code></td>
+<td>Combined samples, normally one row per client and timestamp. <code>client</code> is the LANforge port ID and <code>client name</code> is the display label. Traffic fields are prefixed by test, such as <code>tcp.l3.*</code> for endpoint throughput and <code>http.l4.*</code> for URL and transfer counters. <code>port.*</code> fields include SSID, BSSID (<code>port.ap</code>), IP, channel, signal, and Wi-Fi retries when LANforge supplies them. Some managers also return <code>port.key/phrase</code>.</td>
+</tr>
+<tr>
+<td><code>&lt;stem&gt;_by_test/&lt;suite&gt;.csv</code> and <code>&lt;stem&gt;_by_client/&lt;client&gt;.csv</code></td>
+<td>Separate sample files for each test or client. Enabled by default. Use <code>--no_detailed_csv</code> to skip these split files.</td>
+</tr>
+<tr>
+<td><code>&lt;stem&gt;_summary.csv</code></td>
+<td>Calculated results such as measured rates, success percentages, and the basis for each verdict.</td>
+</tr>
+<tr>
+<td><code>&lt;stem&gt;_monitor_log.csv</code> and <code>&lt;stem&gt;_faults.csv</code></td>
+<td>Sampling events and warnings. The faults file appears when expected endpoints are missing from LANforge statistics and records occurrences and recovery.</td>
+</tr>
+<tr>
+<td><code>&lt;stem&gt;_wifi_msgs.csv</code></td>
+<td>Wi-Fi messages supplied by LANforge during monitoring. This can include Android logcat lines forwarded to LANforge. The file appears when messages are collected. Collection is enabled by default.</td>
+</tr>
+<tr>
+<td><code>&lt;stem&gt;_ping.csv</code> and <code>&lt;stem&gt;_port_reset.csv</code></td>
+<td>Ping reply timing and counters, or one row per recorded port reset with reconnect timing. These files depend on the tests selected and the data available.</td>
+</tr>
+</tbody>
+</table>
+<p>For a custom CSV path, set <code>--csv</code> to a filename with its directory. Use <code>--interval</code> to change the sampling cadence and <code>--flush</code> to change how often buffered CSV rows are written. Set <code>--flush 0</code> to disable periodic writes and flush at the end. Use <code>--no_wifi_msgs</code> to skip the Wi-Fi message feed.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 suite tcp,ping \
+  --device_list 1.1.open0 --upstream 1.1.eth2 --duration 30s \
+  --interval 2 --flush 10 --csv ./results/csv-collection/samples.csv --post_cleanup_cx
+</code></pre></div>
+<p>This example targets one sample every two seconds and writes buffered rows about every ten seconds. The <code>Results:</code> line shows the CSV path. The automatic HTML report and available diagnostic files are saved in the same directory. <a href="#common-rebuild-a-report-from-saved-csvs">Rebuild a report from saved CSVs</a> · <a href="#overview-run-a-suite-interactively">Run a suite interactively</a></p>
+<h3 id="common-rebuild-a-report-from-saved-csvs">Rebuild a report from saved CSVs</h3>
+<p>From the Toolbox directory, pass the folder containing the saved run files to <code>lf_l3_l4_report.py</code>. Keep each combined sample CSV and its matching <code>&lt;stem&gt;_run.json</code> together, along with any diagnostic CSVs. The script finds the runs directly inside that folder using their <code>_run.json</code> files and rebuilds their summary CSVs and <code>report.html</code> there. It reads the saved data without connecting to LANforge or rerunning traffic.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_report.py ./results/csv-collection
+</code></pre></div>
+<p>To recalculate the summary for a single sample CSV, pass its file path. The HTML report is still written in the CSV's folder.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_report.py ./results/csv-collection/samples.csv --pass_pct 90 --no_detailed_csv
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--pass_pct</code></td>
+<td>Re-score using this success threshold as a percentage.</td>
+<td>Saved run threshold, or <code>80</code> if unavailable</td>
+</tr>
+<tr>
+<td><code>--no_detailed_csv</code></td>
+<td>Skip rebuilding the per-test and per-client sample CSVs.</td>
+<td>Rebuild the split CSVs</td>
+</tr>
+<tr>
+<td><code>--no_report</code></td>
+<td>Skip HTML generation when rebuilding the CSV output.</td>
+<td>Rebuild <code>report.html</code></td>
+</tr>
+<tr>
+<td><code>--floorplan_json</code></td>
+<td>Use a saved floor plan for a robot roaming report.</td>
+<td>Plot the robot track on a grid</td>
+</tr>
+<tr>
+<td><code>--debug</code></td>
+<td>Show detailed report calculations.</td>
+<td>Off</td>
+</tr>
+</tbody>
+</table>
+<p>Open the path shown on the terminal's <code>report:</code> line. The script can exit with code <code>1</code> even when it writes the report, such as when a measured result falls below the threshold.</p>
 <h3 id="common-expected-outputs">Expected outputs</h3>
 <p>The CLI prints the sample CSV path on its <code>Results:</code> line and the generated HTML path on its <code>report:</code> line. By default the files are under <code>l3_l4_toolbox_results/</code> in a timestamped folder. Suite runs log client selection, sampling progress, and the final counts as <code>Run complete with N passed and M failed</code>. A completed suite returns exit code <code>0</code> when all recorded results meet the threshold and <code>1</code> when a recorded result fails. Check the log for skipped tests, missing clients, or setup errors.</p>
 <table>
@@ -1909,7 +3840,7 @@ python3 tools/toolbox_check.py
 </article>
 <article id="clients" class="reference-page" data-label="Clients and groups">
 <h2 class="page-title">Clients and groups</h2>
-<nav class="page-outline" aria-label="On this page"><a href="#clients-find-clients-and-create-stations">Find clients and create stations</a> <a href="#clients-configure-existing-clients">Configure existing clients</a> <a href="#clients-run-at-maximum-client-count">Run at maximum client count</a> <a href="#clients-replace-virtual-stations">Replace virtual stations</a> <a href="#clients-configure-real-devices-by-name">Configure real devices by name</a> <a href="#clients-run-different-tests-per-group">Run different tests per group</a> <a href="#clients-save-a-group-and-a-wi-fi-profile">Save a group and a Wi-Fi profile</a></nav>
+<nav class="page-outline" aria-label="On this page"><a href="#clients-find-clients-and-create-stations">Find clients and create stations</a> <a href="#clients-select-virtual-stations">Select virtual stations</a> <a href="#clients-configure-existing-clients">Configure existing clients</a> <a href="#clients-run-at-maximum-client-count">Run at maximum client count</a> <a href="#clients-replace-virtual-stations">Replace virtual stations</a> <a href="#clients-configure-real-devices-by-name">Configure real devices by name</a> <a href="#clients-run-different-tests-per-group">Run different tests per group</a> <a href="#clients-save-a-group-and-a-wi-fi-profile">Save a group and a Wi-Fi profile</a></nav>
 
 <p>These commands use the lab manager <code>192.168.245.117</code>. Run them from the <a href="#common-shell-setup">toolbox directory</a>.</p>
 <h3 id="clients-find-clients-and-create-stations">Find clients and create stations</h3>
@@ -1921,7 +3852,27 @@ python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 stations \
   --passwd &#x27;&lt;Wi-Fi passphrase&gt;&#x27; --confirm
 </code></pre></div>
 <p>With <code>--confirm</code>, the toolbox prints the radio allocation and asks you to approve it. After creation it logs the number of stations created on each radio and warns if any station failed to get an IP address. Run the <code>list</code> command above again and look for the new <code>sta</code> entries on your SSID. Use a connected station with an IP address and copy its full value from the <code>port</code> column, for example <code>1.1.sta0000</code>. <a href="#overview-run-your-first-test">Run your first test</a></p>
-<p>Add the same station options to <code>suite</code> to create and test stations in one run. By default, <code>--num max</code> fills the free slots on the selected radios and preserves existing stations. With <code>--radio auto</code>, the toolbox selects radios by available capacity. A <a href="#overview-station-replacement-plan">Station Replacement Plan</a> uses <code>--pre_cleanup</code> before the toolbox counts those free slots.</p>
+<p>Add <code>--pre_cleanup</code> (also spelled <code>--precleanup</code>) to <code>stations</code> or <code>workflow … stations</code> to remove the existing virtual stations and their traffic on the selected radios before creating new stations. Use an exact radio ID such as <code>1.1.wiphy0</code> for a single-radio cleanup. With <code>--confirm</code>, the command shows the station IDs it will remove before starting cleanup.</p>
+<div class="command-block"><div class="command-toolbar"><span>Example</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>read -rs &#x27;wifi_password?Wi-Fi password: &#x27;
+printf &#x27;\n&#x27;
+
+python3 lf_l3_l4_toolbox.py --mgr 10.28.3.103 stations \
+  --num 4 --radio 1.1.wiphy0 --ssid Robot_Testing --security wpa2 \
+  --passwd &quot;$wifi_password&quot; --precleanup --confirm
+</code></pre></div>
+<p>Add the same station options to <code>suite</code> to create and test stations in one run. Use the <a href="#overview-create-clients-on-a-specific-radio">radio picker or copyable suite command</a> to choose the radio and station count. By default, <code>--num max</code> fills the free slots on the selected radios and preserves existing stations. With <code>--radio auto</code>, the toolbox selects radios by available capacity. A <a href="#overview-station-replacement-plan">Station Replacement Plan</a> uses <code>--pre_cleanup</code> before the toolbox counts those free slots.</p>
+<h3 id="clients-select-virtual-stations">Select virtual stations</h3>
+<p>Use full LANforge port IDs to select specific virtual stations. You can combine them with real device names in the same <code>--device_list</code>. The <code>virtual</code> selector matches every existing virtual station on the manager. These examples use the <code>lf</code> shortcut from <a href="#overview-run-staged-traffic-from-the-cli">Run staged traffic from the CLI</a>.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code># Select two virtual stations.
+lf suite tcp,udp --device_list 1.1.sta0000,1.1.sta0001 --upstream 1.1.eth2
+
+# Mix a virtual station with a real device.
+lf suite tcp,ping --device_list 1.1.sta0000,vivo23 --upstream 1.1.eth2
+
+# Select all existing virtual stations.
+lf suite tcp --device_list virtual --upstream 1.1.eth2
+</code></pre></div>
+<p>For stations saved under the same run ID, <code>lf clients</code> shows their set and position numbers. Use <code>--clients 1 --select 1,3</code> to choose stations 1 and 3 from client set 1.</p>
 <h3 id="clients-configure-existing-clients">Configure existing clients</h3>
 <p>Use <code>suite --connect</code> to move selected clients to the test SSID before running traffic. This example reconfigures one existing virtual station and one Linux laptop. Pick ports or names from the client list. To use their current Wi-Fi configuration, supply <code>--device_list</code> with your test options as in <a href="#overview-run-your-first-test">Run your first test</a>.</p>
 <div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 suite tcp,ping \
@@ -2008,6 +3959,19 @@ python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 groups --save \
 <p>List the saved groups to see their selectors and the clients those selectors currently match.</p>
 <div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 groups
 </code></pre></div>
+<h4 id="clients-use-a-saved-group-in-a-workflow">Use a saved group in a workflow</h4>
+<p>Save a virtual-only group or a mixed group using the station ports and real device names you want. Use the same manager as your workflow.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 groups --save \
+  --group &#x27;robot-virtual=1.1.sta0000,1.1.sta0001&#x27; \
+  --group &#x27;robot-mixed=1.1.sta0000,1.1.sta0001,vivo23&#x27;
+</code></pre></div>
+<p>Use the <a href="#overview-run-staged-traffic-from-the-cli">workflow shortcut</a> to save the mixed group's current ports under the run ID. Then use its client set number for suite creation. The example assumes it is client set #1. <code>lf clients</code> shows the number.</p>
+<div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>lf clients --group robot-mixed
+lf clients
+lf suite tcp,udp --clients 1 --upstream 1.1.eth2
+lf run tcp,udp --duration 60s --interval 2
+</code></pre></div>
+<p>Use <code>--group robot-virtual</code> to save only the virtual stations. <code>lf suites</code> lists the suite numbers.</p>
 <h4 id="clients-create-a-wi-fi-profile">Create a Wi-Fi profile</h4>
 <p>Pass <code>--profile 'NAME key=value …'</code> with <code>--save</code>. Keep the profile definition in one shell argument. The examples save a WPA2-Personal profile named <code>lab</code> and a WPA2-Enterprise PEAP profile named <code>lab-enterprise</code>. Replace the placeholders with your lab values and use the Enterprise settings supported by your clients. <a href="#clients-configure-enterprise-wi-fi">Configure Enterprise Wi-Fi</a></p>
 <div class="command-block"><div class="command-toolbar"><span>Shell</span><button type="button" class="copy-button" hidden>Copy</button></div><pre><code>python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 profiles --save \
@@ -2222,6 +4186,7 @@ python3 lf_l3_l4_toolbox.py dut --help
   <script>
     document.documentElement.classList.add("has-js");
     const pages = [...document.querySelectorAll(".reference-page")];
+    const guideTitle = document.title;
     const navigation = document.getElementById("guide-navigation");
     const navLinks = [...navigation.querySelectorAll("a")];
     const menuToggle = document.querySelector(".menu-toggle");
@@ -2254,8 +4219,7 @@ python3 lf_l3_l4_toolbox.py dut --help
           link.removeAttribute("aria-current");
         }
       }
-      document.title = page.id === "overview"
-        ? "Toolbox CLI Guide" : page.dataset.label + " | Toolbox CLI Guide";
+      document.title = page === pages[0] ? guideTitle : page.dataset.label + " | " + guideTitle;
       if (target && target !== page && page.contains(target)) target.scrollIntoView();
       else window.scrollTo(0, 0);
     }
