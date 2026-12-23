@@ -2770,9 +2770,7 @@ class ZoomAutomation(Realm):
             "devices to gather statistics on sent and received audio and video performance. The test collects these "
             "statistics, stores them in CSV files and generates automated graphs from the collected data."
             + (" Per-client quality scores (MOS) are taken from the Zoom dashboard QoS export for the meeting and "
-               "combined into an overall score for each client." if self.has_dashboard_mos else
-               " The Zoom dashboard QoS export did not provide MOS for this run, so no quality scores (MOS) are "
-               "shown." if self.download_csv else "")))
+               "combined into an overall score for each client." if self.has_dashboard_mos else "")))
         self.report.build_objective()
 
     def add_verdict_and_findings(self, locations):
@@ -2787,7 +2785,7 @@ class ZoomAutomation(Realm):
         if not self.has_dashboard_mos:
             # MOS is expected only with --download_csv (admin account)
             if self.download_csv:
-                items.append({"label": "MOS", "value": "Not available (no MOS in the Zoom dashboard CSV)"})
+                items.append({"label": "MOS", "value": "Not available"})
         else:
             if self.audio:
                 items.append({"label": "Average Audio MOS",
@@ -2830,8 +2828,8 @@ class ZoomAutomation(Realm):
                         self.report_mos_rating(average_overall)))})
         elif self.download_csv:
             findings.append({"type": "warning", "text": (
-                "No MOS rating was calculated: the Zoom dashboard CSV was not received or reported no MOS "
-                "for any client.")})
+                "No MOS rating was calculated: the Zoom dashboard CSV {}.".format(
+                    "had no MOS for any client" if self.is_csv_available else "was not received"))})
 
         missing = [name for name in self.real_sta_hostname if name not in reporting]
         if missing:
@@ -2880,7 +2878,7 @@ class ZoomAutomation(Realm):
             if delays:
                 details.append("{} delay {} ms".format(media_key, span(delays, "{:.0f}")))
             if losses:
-                details.append("packet loss up to {:.2f}%".format(max(losses)))
+                details.append("packet loss up to {:.2f}%".format(max(losses)) if max(losses) else "no packet loss")
             if good:  # otherwise the problem-client findings say it all
                 findings.append({"type": "positive" if not problems else "neutral", "text": (
                     "Latency, jitter and packet loss stayed within target for {} of {} clients{}.".format(
