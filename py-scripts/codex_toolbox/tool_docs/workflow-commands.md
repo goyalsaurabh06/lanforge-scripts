@@ -307,7 +307,7 @@ These are the results of the run above on `192.168.245.117`, on 2026-12-14.
 | #6 | L3 IPv6: tcp6, udp6 | 8 | 11/16 (68.8%) | Clients have link-local IPv6 only |
 | #7 | every suite + port reset | 8 | 32/99 (32.3%) | 97 endpoints at once. VO and VI 6/8, mcast 6/8, http 4/8; tcp, ftp, ping, and tcp6 0/8. Both port-reset clients reconnected every time (sta0000 in 19.3 s and 25.6 s, test99 laptop in 21.8 s and 37.7 s) |
 
-Report #3, the overall report, covers all seven rounds: 114 of 218 verdicts passed (52.3%), port resets 3 of 4. It is at `l3_l4_toolbox_results/workflows/asus-num-001/steps/report-3/attempt-1/report.html`. `lf info` prints every path.
+Report #3, the overall report, covers all seven rounds: 114 of 218 verdicts passed (52.3%), port resets 3 of 4. It is at `toolbox_results/workflows/asus-num-001/steps/report-3/attempt-1/report.html`. `lf info` prints every path.
 
 Each suite passes when it runs alone or with a few others (rounds #1, #2, #4). The low scores in rounds #3 and #7 measure what one AP can carry when 57 or 97 endpoints run at the same time. They are not script errors.
 

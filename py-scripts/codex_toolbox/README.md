@@ -146,7 +146,7 @@ With neither `--device_list` nor `--clients`, `suite` uses all saved client sets
 
 Set `--start-at` to an ISO 8601 timestamp with a timezone offset for an absolute start. The command stays open while it waits. Add more `create` or `run` commands as needed. Use `lf report --rounds 1,2` to report on selected rounds.
 
-Find `runs.csv` and the individual round artifacts under `l3_l4_toolbox_results/workflows/mixed-001/`. Each station set's `clients.json` records its run ID, set number, and numbered ports. Each suite's `cx.json` records its run ID, suite number, endpoint names, and any saved client sets it used. The CSV lists the numbers of the suites each round ran in the `suite_numbers` column.
+Find `runs.csv` and the individual round artifacts under `toolbox_results/workflows/mixed-001/`. Each station set's `clients.json` records its run ID, set number, and numbered ports. Each suite's `cx.json` records its run ID, suite number, endpoint names, and any saved client sets it used. The CSV lists the numbers of the suites each round ran in the `suite_numbers` column.
 
 The report command prints the path to its HTML index. To retry an incomplete step after reviewing its artifacts, repeat its options with `lf --retry` before the stage name. If a multi-suite setup stops partway through, retry the incomplete suite by itself, then create any remaining suites. To give up on an incomplete step instead, run `lf discard`. It removes that step from the run ID, frees its number, and keeps its folder.
 
@@ -210,7 +210,7 @@ lfcx report
 
 A testcase name selects a suite when only one saved suite runs that testcase. If there are several TCP suites, `lfcx suites` lists their numbers. Select the one you want by number.
 
-Under `l3_l4_toolbox_results/workflows/cx-demo-001/`, each suite's `cx.json` lists the exact CX names and their client ports. For example, find suite #1 (TCP) under `steps/suite-1/attempt-1/cx.json`. `lfcx info` prints every path. The `runs.csv` index maps each round to the suites it started and to its sample CSV.
+Under `toolbox_results/workflows/cx-demo-001/`, each suite's `cx.json` lists the exact CX names and their client ports. For example, find suite #1 (TCP) under `steps/suite-1/attempt-1/cx.json`. `lfcx info` prints every path. The `runs.csv` index maps each round to the suites it started and to its sample CSV.
 
 ### Run other suites in a workflow
 
@@ -361,9 +361,78 @@ When you add `port_reset`, specify `select` using the run's selected clients. Fo
 
 Scenario runs support TCP, UDP, IPv6 traffic, QoS, multicast, HTTP, FTP, Android browser/video, ping, and port reset during traffic. Use the standard `suite` command for Generic commands or standalone port resets. Failed verdicts are recorded and combined execution continues into reporting. Execution errors leave the step pending for review.
 
+## Radios, virtual APs, VLANs and WiFi capture
+
+Four lab-setup commands, taken from the webGUI's `lf_modify_radio.py`, `create_vap.py` and `lf_sniff_radio.py`
+(VLANs from lanforge-scripts' `create_qvlan.py`). They live in `lf_create_station.py`. They are also
+commands of `lf_l3_l4_toolbox.py`, steps of a JSON scenario and of a workflow, and calls in `lf_l3_l4_suites.py` and
+`toolbox_workflow.Workflow`. Not yet run on a lab: checked against a fake LANforge (`tools/toolbox_check.py`).
+
+| Command | What it does | LANforge commands |
+|---|---|---|
+| `set_radio` | channel (`36`, `37e` for 6 GHz, `AUTO`), `--antenna` 1x1..8x8 / all, `--txpower`, `--country`, `--radio_mode` on one or more radios | `set_wifi_radio` |
+| `vap` | `--num` VAPs per `--radio`: `--ssid`, `--security` open/wep/wpa/wpa2/wpa3, `--channel`, `--bandwidth` 20..320, static `--ip`; `--delete` removes | `set_wifi_radio`, `add_vap`, `set_port` |
+| `vlan` | 802.1Q VLANs `--vid 10,20` on `--port 1.1.eth1`, `--dhcp` or static `--ip`; `--delete` removes | `add_vlan`, `set_port` |
+| `sniff` | monitor port on `--radio`, `--channel` + `--bandwidth` (center frequency worked out, or `--center_freq`), `--duration` s capture, `--local_outfile` copy; monitor removed after | `set_wifi_radio`, `add_monitor`, `sniff_port`, `iw` over SSH |
+
+VAP flags follow `create_vap.py`: the security flag, 802.11d on 5/6 GHz, 802.11h + 802.11u on DFS channels 52-144,
+the bandwidth's HT flags, and PMF required (`ieee80211w` 2) for WPA3. For widths over 20 MHz, `sniff` needs SSH to the
+radio's resource (`--ssh_user` / `--ssh_passwd`, default lanforge/lanforge; needs `pip install paramiko`).
+`--no_ssh` captures at 20 MHz on the radio's channel.
+
+```bash
+# the same options for lf_create_station.py and lf_l3_l4_toolbox.py
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 set_radio --radio 1.1.wiphy0 --channel 36 --antenna 2x2
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --ssid lab-ap --security wpa2 \
+    --passwd '<wifi-password>' --channel 36 --bandwidth 80
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 vlan --port 1.1.eth1 --vid 10,20 --dhcp
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 sniff --radio 1.1.wiphy3 --channel 36 --bandwidth 80 \
+    --duration 30 --local_outfile ./capture.pcap
+
+# workflow: saved as setup #N / capture #N under the run ID (a sniff's pcap goes into its step folder)
+python3 lf_l3_l4_toolbox.py workflow --run-id lab-004 --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --ssid lab-ap \
+    --security wpa2 --password-env VAP_PASSWORD
+python3 lf_l3_l4_toolbox.py workflow --run-id lab-004 sniff --radio 1.1.wiphy3 --channel 36 --duration 30
+```
+
+JSON scenario steps take the command's options in `args`. A VAP passphrase can come from `{"password_env": "NAME"}`:
+
+```json
+{"id": "radio", "action": "set_radio", "args": ["--radio", "1.1.wiphy0", "--channel", "36"]},
+{"id": "ap", "action": "vap", "args": ["--radio", "1.1.wiphy0", "--ssid", "lab-ap", "--security", "wpa2",
+                                      "--passwd", {"password_env": "VAP_PASSWORD"}]},
+{"id": "vlans", "action": "vlan", "args": ["--port", "1.1.eth1", "--vid", "10,20", "--dhcp"]},
+{"id": "capture", "action": "sniff", "args": ["--radio", "1.1.wiphy3", "--channel", "36", "--duration", "30"]}
+```
+
+Python: `lf_l3_l4_suites.set_radio(mgr, radio, channel=...)`, `.vap(mgr, radio=..., ssid=...)`, `.vlan(...)`,
+`.sniff(mgr, radio, channel, ...)`; `Workflow(run_id).set_radio(...)` / `.vap(...)` / `.vlan(...)` / `.sniff(...)`;
+`examples/workflow_api_example.py ... radio | vap | vlan | sniff`.
+
+## Extended Port Manager stats: Wi-Fi stats and MLO links
+
+Every monitored run also reads the extended Port Manager data the webGUI's eMLSR, MLMR and Wi-Fi capacity scripts
+use. This is on by default; `--no_extended_stats` turns it off.
+
+- `GET /wifi-stats/all/`: bandwidth (20-320 MHz), MCS 0-13, NSS 1-4 and A-MPDU length counters, received (`v_rx_*`,
+  `rx_ampdu_*`) and sent (`v_tx_*`, `tx_ampdu_*`), per client. A client without its own row gets its parent radio's,
+  and the `source` column says which. Written to `<csv stem>_wifi_stats.csv`.
+- `GET /mlo/all`: per MLO link of each client: active, channel, bandwidth, NSS, RSSI, noise, rx / tx rate (last),
+  bytes, packets, link MACs. Written to `<csv stem>_mlo.csv`.
+
+A file is written only when LANforge returns data for the run's clients. When one has rows, the report adds the
+following charts by itself:
+- **Wi-Fi stats:** the share of frames per bandwidth, MCS, NSS and A-MPDU length, for download and upload. The
+  counters are cumulative, so the chart uses last minus first per client. A radio shared by several clients is
+  counted once, and a counter that reset is handled.
+- **MLO links:** each link's rx and tx rate over time, plus a table per link with channel, bandwidth, NSS, share of
+  time active, average RSSI, average rates and MB moved.
+
+Not yet run on a lab: checked with fake LANforge replies (`tools/toolbox_check.py`).
+
 ## Choose where results are saved
 
-By default, the Toolbox creates a timestamped folder under `l3_l4_toolbox_results/` in the Toolbox directory. For the first-test command, the folder is named `<YYYY-MM-DD_HH-MM-SS>_suite_tcp-ping` and the samples go to `l3_l4_suite_tcp-ping_parallel.csv`.
+By default, the Toolbox creates a timestamped folder under `toolbox_results/` in the Toolbox directory. For the first-test command, the folder is named `<YYYY-MM-DD_HH-MM-SS>_suite_tcp-ping` and the samples go to `tcp-ping_parallel.csv`.
 
 | Output option | Where the files are saved |
 | --- | --- |

@@ -47,14 +47,14 @@ def helps():
     """Every command of every toolbox script answers --help (exit 0)."""
     cmds = [["lf_l3_l4_toolbox.py"]] + [["lf_l3_l4_toolbox.py", c] for c in (
         "stations", "groups", "profiles", "dut", "create", "start", "stop", "delete", "list", "monitor", "test", "run",
-        "suite", "interactive", "scenario", "workflow", "roam")] + \
+        "suite", "interactive", "scenario", "workflow", "roam", "set_radio", "vap", "vlan", "sniff")] + \
         [["lf_l3_l4_toolbox.py", "workflow", "--run-id", "check", stage] for stage in
          ("stations", "clients", "connect", "create", "suite", "run", "report", "status", "suites", "info",
-          "discard")] + \
+          "discard", "set_radio", "vap", "vlan", "sniff")] + \
         [["lf_l3_l4_toolbox.py", "roam", m] for m in ("attenuators", "robot")] + \
         [["lf_create_station.py"]] + [["lf_create_station.py", c] for c in
                                       ("list", "radios", "create", "connect", "disconnect", "delete", "groups",
-                                       "profiles", "dut")] + \
+                                       "profiles", "dut", "set_radio", "vap", "vlan", "sniff")] + \
         [["toolbox_roaming_standalone.py", m] for m in ("attenuators", "robot")] + [["lf_l3_l4_report.py"]]
     bad = [" ".join(c) for c in cmds if subprocess.run(
         [sys.executable, os.path.join(HERE, c[0])] + c[1:] + ["--help"],
@@ -165,6 +165,102 @@ def generic(tb):
     return "ping per OS, --gen_cmd, verdict"
 
 
+def lab_ports(tb):
+    """set_radio / vap / vlan / sniff on a fake LANforge: payloads, toolbox wrapper, JSON scenario step."""
+    import json, tempfile
+    cs = tb.lf_create_station
+    posts = []
+
+    class LF:
+        lfclient_url = "http://fake:8080"
+
+        def __init__(self, *a, **k):
+            pass
+
+        def json_post(self, url, data, **k):
+            posts.append((url.rsplit("/", 1)[-1], data))
+
+        def json_get(self, url, **k):
+            return {"1.1.wiphy0": {"country": 840}} if url.startswith("/radiostatus") else {}
+
+        def admin_up(self, port):
+            posts.append(("up", port))
+
+        def admin_down(self, port):
+            posts.append(("down", port))
+
+        def rm_port(self, port, check_exists=True):
+            posts.append(("rm", port))
+
+    saved = (cs.time.sleep, cs.LFUtils.wait_until_ports_appear, cs.LFUtils.wait_until_ports_disappear, cs.ssh_run,
+             tb.Realm)
+    cs.time.sleep, tb.Realm = (lambda *_: None), LF
+    cs.LFUtils.wait_until_ports_appear = cs.LFUtils.wait_until_ports_disappear = lambda *a, **k: True
+    cs.ssh_run = lambda host, user, pw, cmds, port=22, get=None: posts.append(("ssh", cmds)) or (
+        get and open(get[1], "w").write("pcap"))
+    try:
+        assert (cs.channel_freq("6"), cs.channel_freq("36"), cs.channel_freq("37e")) == (2437, 5180, 6135)
+        assert (cs.center_freq(5180, 80), cs.center_freq(6135, 80), cs.center_freq(2437, 40)) == (5210, 6145, 2447)
+        assert cs.vap_flags("wpa2", "100", "160") == 0x400 | 0x40 | 0x20000 | 0x10000000 | 0x100000000
+        run = lambda argv: tb.SCENARIOS[argv[0]](LF(), tb.parse_args(["--mgr", "fake"] + argv))  # noqa: E731
+        run(["set_radio", "--radio", "1.1.wiphy0", "--channel", "AUTO", "--antenna", "2x2"])
+        assert posts[-1] == ("set_wifi_radio", {"shelf": 1, "resource": 1, "radio": "wiphy0", "country": 840,
+                                                "channel": "AUTO", "frequency": "AUTO", "antenna": 4}), posts
+        posts.clear()
+        run(["vap", "--radio", "1.1.wiphy0", "--ssid", "ap", "--security", "wpa3", "--passwd", "pw"])
+        vap = posts[0][1]
+        assert posts[0][0] == "add_vap" and vap["ap_name"] == "vap0000" and vap["ieee80211w"] == 2, posts
+        assert vap["flags"] == 0x10000000000 and ("up", "1.1.vap0000") in posts
+        posts.clear()
+        run(["vlan", "--port", "1.1.eth1", "--vid", "10", "--ip", "10.1.1.2"])
+        assert posts[0] == ("add_vlan", {"shelf": 1, "resource": 1, "port": "eth1", "vid": "10"}), posts
+        assert posts[1][1]["port"] == "eth1.10" and posts[1][1]["ip_addr"] == "10.1.1.2"
+        posts.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = os.path.join(tmp, "plan.json")
+            with open(plan, "w") as f:
+                json.dump({"manager": "fake", "steps": [{"id": "cap", "action": "sniff", "args": [
+                    "--radio", "1.1.wiphy0", "--channel", "37e", "--bandwidth", "80", "--duration", "1"]}]}, f)
+            argv = ["scenario", plan, "--output", os.path.join(tmp, "out")]
+            code = __import__("toolbox_scenario").run_scenario(tb, tb.parse_args(argv))
+            state = json.load(open(os.path.join(tmp, "out", "scenario_state.json")))
+            result = state["steps"]["cap"]["result"]
+            assert code == 0 and result["artifact"] == "steps/cap/attempt-1/capture.pcap", (code, result)
+        kinds = [p[0] for p in posts]
+        assert kinds[:3] == ["set_wifi_radio", "add_monitor", "up"] and "sniff_port" in kinds and kinds[-1] == "rm"
+        assert ("ssh", [". lanforge.profile; sudo iw dev moni0 set freq 6135 80 6145"]) in posts, posts
+    finally:
+        (cs.time.sleep, cs.LFUtils.wait_until_ports_appear, cs.LFUtils.wait_until_ports_disappear, cs.ssh_run,
+         tb.Realm) = saved
+    return "channel / center freq / VAP flags, set_radio, vap, vlan, sniff scenario step (pcap artifact)"
+
+
+def extended_stats(rp):
+    """Extended Port Manager: /wifi-stats/all/ counter deltas (radio counted once, reset counter) and the report
+    sections drawn only when there is data."""
+    import tempfile
+    rows_ = [{"port": "1.1.sta0", "source": "1.1.sta0", "v_rx_bw_80": "10", "v_rx_bw_160": "0"},
+             {"port": "1.1.sta1", "source": "1.1.wiphy0", "v_rx_bw_80": "5", "v_rx_bw_160": "0"},
+             {"port": "1.1.sta2", "source": "1.1.wiphy0", "v_rx_bw_80": "5", "v_rx_bw_160": "0"},
+             {"port": "1.1.sta0", "source": "1.1.sta0", "v_rx_bw_80": "40", "v_rx_bw_160": "30"},
+             {"port": "1.1.sta1", "source": "1.1.wiphy0", "v_rx_bw_80": "2", "v_rx_bw_160": "4"}]
+    d = rp.counter_deltas(rows_)
+    assert d == {"1.1.sta0": {"v_rx_bw_80": 30, "v_rx_bw_160": 30}, "1.1.wiphy0": {"v_rx_bw_80": 2, "v_rx_bw_160": 4}}, d
+    with tempfile.TemporaryDirectory() as tmp:
+        stem = os.path.join(tmp, "udp_parallel")
+        assert rp.extended_section(stem) == ""  # no files: no section
+        rp.write_csv(stem + "_wifi_stats.csv", [dict(r, timestamp="2026-12-23 10:00:0%d" % i) for i, r in enumerate(rows_)])
+        rp.write_csv(stem + "_mlo.csv", [
+            {"timestamp": "2026-12-23 10:00:0%d" % i, "port": "1.1.sta0", "link": "1.1.25.%d.sta0" % k,
+             "active": "True", "channel": "36", "bandwidth": "160", "nss": "2", "rx signal": "-40",
+             "rx rate (last)": "4e8", "tx rate (last)": "5e7", "rx bytes": str(i * 1e8), "tx bytes": "0"}
+            for i in range(3) for k in range(2)])
+        html = rp.extended_section(stem, {"1.1.sta0": "laptop"})
+    assert "<h2>Wi-Fi stats" in html and "<h2>MLO links" in html and html.count('class="ext-svg"') == 3, html[:300]
+    assert "laptop · link 1 (ch 36)" in html
+    return "counter deltas (shared radio once, reset), Wi-Fi stats + MLO sections only with data"
+
+
 def logic(tb, rs):
     """Known answers: rate/size spans, endpoint names, verdicts, cycles, roam detection, attenuator steps."""
     import csv
@@ -179,7 +275,7 @@ def logic(tb, rs):
     parsed = tb.parse_args(["--mgr", "10.0.0.1", "suite", "http", "--num", "max", "--ssid", "lab"])
     assert (parsed.num, parsed.radio, parsed.prefix, parsed.start) == ("max", "auto", "sta", "auto")
     named = tb.parse_args(["--mgr", "10.0.0.1", "suite", "http,ftp,tcp", "--device_list", "all"])
-    assert tb.dynamic_csv_name(named) == "l3_l4_suite_http-ftp-tcp_parallel.csv"
+    assert tb.dynamic_csv_name(named) == "http-ftp-tcp_parallel.csv"
     class NamesLF:
         def json_get(self, url):
             return {"interfaces": [{"1.1.sta0000": {}}, {"1.1.sta0002": {}}]}
@@ -647,7 +743,11 @@ def scenario_workflow(tb):
             with patch.object(tb, "sample_round", side_effect=ValueError("mock collection error")):
                 workflow("run", "--suites", "2", "--delay", "10", "--duration", "20s", expected=1)
             workflow("report", expected=1)
-            workflow("--retry", "run", "--suites", "2", "--delay", "10", "--duration", "20s")
+            with patch.object(tb, "sample_round", side_effect=ValueError("mock collection error")):
+                workflow("--retry", "run", "--suites", "2", "--delay", "10", "--duration", "20s", expected=1)
+            assert "Discarded incomplete round #2" in workflow("discard")
+            again = workflow("run", "--suites", "2", "--delay", "10", "--duration", "20s")  # its old folders stay
+            assert "steps/round-2/attempt-3" in again, again
             assert rounds[-1][0] == before + timedelta(seconds=12)
             assert [tb.token_of(name) for name in rounds[-1][1]] == ["udp"]
             workflow("suite", "tcp,typo", "--clients", "1", "--upstream", "1.1.eth2", expected=1)
@@ -686,7 +786,7 @@ def scenario_workflow(tb):
             assert "test-only-password" not in checkpoint.read_text()
             state = scenario.read_json(checkpoint)
             assert (state["manager"], state["manager_port"]) == ("192.0.2.20", 8081)
-            assert state["steps"]["round-2"]["attempt"] == 2
+            assert state["steps"]["round-2"]["attempt"] == 3
             assert list(state["steps"]) == ["set-1", "set-2", "suite-1", "suite-2", "round-1", "round-2", "suite-3",
                                             "suite-4", "round-3", "report-1", "suite-5", "suite-6"]
             client_set = scenario.read_json(output / state["steps"]["set-1"]["result"]["artifact"])
@@ -962,8 +1062,8 @@ def overall_report(rp):
         assert [c["role"] for c in clients if c["client"] == "1.1.eth3"] == ["multicast sender"]
         assert {c["rssi avg dBm"] for c in clients if c["client"] == "1.1.sta0"} == {-40.0, -50.0}
         frames = [("Round #1", "<!doctype html><title>one</title>"), ("Round #2", "<p>two</p>")]
-        page = open(rp.write_overall(folder, "Overall report · demo", "Run ID demo", rounds, frames)).read()
-        for text in ("Overall report · demo", "83.3%", "10 of 12 verdicts passed", ">2</div>", "multicast sender",
+        page = open(rp.write_overall(folder, "Candela Report · Overall · demo", "Run ID demo", rounds, frames)).read()
+        for text in ("Candela Report · Overall · demo", "83.3%", "10 of 12 verdicts passed", ">2</div>", "multicast sender",
                      "4 tests · + 1 multicast sender", "Port resets", "Full report per round", "&lt;p&gt;two",
                      'href="r1/report.html"', '"colors": 8'):
             assert text in page, text
@@ -1064,6 +1164,8 @@ def main():
         check("workflow Python API (fake LANforge)", lambda: workflow_api(mods["lf_l3_l4_toolbox"]))
         check("overall report on fixed data", lambda: overall_report(mods["lf_l3_l4_report"]))
         check("step script (fake LANforge)", lambda: toolbox_steps(mods["lf_l3_l4_toolbox"]))
+        check("radios / VAP / VLAN / sniff (fake LANforge)", lambda: lab_ports(mods["lf_l3_l4_toolbox"]))
+        check("extended Port Manager stats + charts", lambda: extended_stats(mods["lf_l3_l4_report"]))
         if args.mgr:
             live(mods["lf_l3_l4_toolbox"], mods["lf_create_station"], args.mgr)
     if args.robot_ip:

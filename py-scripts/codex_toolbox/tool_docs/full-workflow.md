@@ -103,7 +103,7 @@ Run `lf info` at any time to see everything saved under the run ID, by number: e
 
 Refer to saved items by number: `--clients 1,2`, `lf run 1,3` or `lf run tcp,ping` (a testcase name works when one suite runs it), `--select 1,2` for clients by position, and `lf report --rounds 1,2`.
 
-The files are under `l3_l4_toolbox_results/workflows/robot-full-001/` or the directory matching your run ID. Each step's folder is named by its number, such as `steps/set-1`, `steps/suite-2`, and `steps/round-1`.
+The files are under `toolbox_results/workflows/robot-full-001/` or the directory matching your run ID. Each step's folder is named by its number, such as `steps/set-1`, `steps/suite-2`, and `steps/round-1`.
 
 - `runs.csv` maps each round to the testcases, client ports, timestamps, and sample CSVs.
 - Each testcase's `cx.json` records the suite number, client sets, and CX names.

@@ -145,7 +145,7 @@ Open the path shown on the terminal's `report:` line. The script can exit with c
 
 ## Expected outputs
 
-The CLI prints the sample CSV path on its `Results:` line and the generated HTML path on its `report:` line. By default the files are under `l3_l4_toolbox_results/` in a timestamped folder. Suite runs log client selection, sampling progress, and the final counts as `Run complete with N passed and M failed`. A completed suite returns exit code `0` when all recorded results meet the threshold and `1` when a recorded result fails. Check the log for skipped tests, missing clients, or setup errors.
+The CLI prints the sample CSV path on its `Results:` line and the generated HTML path on its `report:` line. By default the files are under `toolbox_results/` in a timestamped folder. Suite runs log client selection, sampling progress, and the final counts as `Run complete with N passed and M failed`. A completed suite returns exit code `0` when all recorded results meet the threshold and `1` when a recorded result fails. Check the log for skipped tests, missing clients, or setup errors.
 
 | File | What to look for |
 | --- | --- |

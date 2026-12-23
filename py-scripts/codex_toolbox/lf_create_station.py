@@ -40,6 +40,17 @@ EXAMPLES:
     ./lf_create_station.py --mgr 192.168.1.10 dut --dut_name AP1 --ssid lab --passwd secret --security wpa2 --lanforge
     ./lf_create_station.py --mgr 192.168.1.10 connect --group_name g5 --profile_name dut5g --yes
 
+    # radios, VAPs, VLANs, sniffing (as the webGUI's lf_modify_radio / create_vap / lf_sniff_radio)
+    ./lf_create_station.py --mgr 192.168.1.10 set_radio --radio 1.1.wiphy0,1.1.wiphy1 --channel 36 --antenna 2x2
+    ./lf_create_station.py --mgr 192.168.1.10 set_radio --radio 1.1.wiphy0 --channel AUTO     # back to auto
+    ./lf_create_station.py --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --num 2 --ssid lab-ap --security wpa2 \
+        --passwd secret --channel 36 --bandwidth 80 --ip 192.168.50.1 --netmask 255.255.255.0
+    ./lf_create_station.py --mgr 192.168.1.10 vap --delete 1.1.vap0000,1.1.vap0001
+    ./lf_create_station.py --mgr 192.168.1.10 vlan --port 1.1.eth1 --vid 10,20 --dhcp
+    ./lf_create_station.py --mgr 192.168.1.10 vlan --delete 1.1.eth1.10,1.1.eth1.20
+    ./lf_create_station.py --mgr 192.168.1.10 sniff --radio 1.1.wiphy3 --channel 36 --bandwidth 80 \
+        --duration 30 --local_outfile ./capture.pcap
+
     ./lf_create_station.py --mgr 192.168.1.10 disconnect --device_list real
     ./lf_create_station.py --mgr 192.168.1.10 delete --device_list 1.1.sta0000,1.1.sta0001   # virtual only
 
@@ -787,6 +798,355 @@ def disconnect(lf, devs):
               [_laptop_set_port(d, 1, 8388608) for d in laptops])
 
 
+# ---- radios, VAPs, VLANs and sniffing (as the webGUI's lf_modify_radio / create_vap / lf_sniff_radio) ----
+# One table per LANforge command; a channel is a number (6, 36, 149) or a 6 GHz one with "e" (37e), AUTO = auto.
+
+ANTENNAS = {"all": 0, "1x1": 1, "2x2": 4, "3x3": 7, "4x4": 8, "8x8": 9}  # set_wifi_radio antenna (webGUI create_vap)
+RADIO_MODES = {"auto": 0, "a": 1, "b": 2, "g": 3, "abg": 4, "abgn": 5, "bgn": 6, "bg": 7, "abgnAC": 8, "anAC": 9,
+               "an": 10, "bgnAC": 11, "abgnAX": 12, "bgnAX": 13, "anAX": 14, "aAX": 15, "abgn7": 16, "bgn7": 17,
+               "an7": 18, "a7": 19}  # set_wifi_radio / add_vap mode (py-json set_wifi_radio.set_radio_mode)
+BANDWIDTHS = ("20", "40", "80", "160", "320")
+BW_FLAGS = {"20": ("disable_ht40", "disable_ht80"), "40": ("disable_ht80",), "80": (),  # add_vap / add_monitor
+            "160": ("ht160_enable",), "320": ("ht160_enable", "be320-enable")}
+VAP_FLAGS = {"enable_wpa": 0x10, "enable_80211d": 0x40, "wep_enable": 0x200, "wpa2_enable": 0x400,
+             "disable_ht40": 0x800, "80211u_enable": 0x20000, "disable_ht80": 0x8000000, "80211h_enable": 0x10000000,
+             "ht160_enable": 0x100000000, "use-wpa3": 0x10000000000, "be320-enable": 0x4000000000000}  # add_vap.py
+VAP_SECURITY = {"wpa": "enable_wpa", "wep": "wep_enable", "wpa2": "wpa2_enable", "wpa3": "use-wpa3"}
+MONITOR_FLAGS = {"disable_ht40": 0x800, "disable_ht80": 0x8000000, "ht160_enable": 0x100000000,
+                 "be320-enable": 0x4000000000000}  # add_monitor
+MONITOR_STATUS = 0x1000000 | 0x2000000 | 0x8000000 | 0x10000  # set_wifi_radio: extra tx/rx status, txs all, verbose
+SNIFF_USING = {"wireshark": 0x0, "tshark": 0x1, "dumpcap": 0x2, "mate_terminal": 0x4, "mate_xterm": 0x8,
+               "mate_kill_dumpcap": 0x10}  # sniff_port flags (wifi_monitor_profile SNIFF_*)
+IP_INTEREST = 0x2 | 0x4 | 0x8 | 0x10  # set_port interest: current_flags, ip, netmask, gateway
+DHCP_INTEREST = 0x2 | 0x4000  # set_port interest: current_flags, dhcp
+
+
+def is_6ghz(channel):
+    text = str(channel).strip().lower()
+    return text.endswith("e") and text[:-1].isdigit()
+
+
+def channel_freq(channel):
+    """MHz of a channel: 1-13 = 2.4 GHz, 14 = 2484, 36-177 = 5 GHz, 1e-233e = 6 GHz (lf_sniff_radio formulas)."""
+    text = str(channel).strip().lower()
+    if is_6ghz(text):
+        return 5950 + 5 * int(text[:-1])
+    n = int(text)
+    return 2484 if n == 14 else 2407 + 5 * n if n <= 13 else 5000 + 5 * n
+
+
+def is_dfs(channel):
+    """5 GHz DFS channels 52-144 (a 6 GHz 'e' channel never is)."""
+    text = str(channel).strip().lower()
+    return not is_6ghz(text) and text.isdigit() and 52 <= int(text) <= 144
+
+
+def center_freq(freq, bw):
+    """Center MHz of a 40/80/160/320 MHz channel holding `freq`; None for 20 MHz (lf_sniff_radio.infer_center_freq)."""
+    bw = int(bw)
+    if bw <= 20:
+        return None
+    if freq < 2500:  # 2.4 GHz: only HT40, + up to channel 7, - above
+        return (freq + 10 if freq <= 2442 else freq - 10) if bw == 40 else None
+    start = 5180 if freq < 5900 else 5955
+    return start + (freq - start) // bw * bw + bw // 2 - 10
+
+
+def _flags(names, table):
+    return sum(table[n] for n in dict.fromkeys(names))
+
+
+def _eid(port):
+    shelf, resource, name = LFUtils.name_to_eid(port)[:3]
+    return {"shelf": shelf, "resource": resource, "port": name}
+
+
+RADIO_KEYS = ("shelf", "resource", "radio")
+
+
+def _radio_eid(radio):
+    shelf, resource, name = LFUtils.name_to_eid(radio)[:3]
+    return {"shelf": shelf, "resource": resource, "radio": name}
+
+
+def radio_status(lf, radio):
+    """The radio's /radiostatus row (channel, frequency, country, ...), {} if not found."""
+    e = _radio_eid(radio)
+    reply = lf.json_get("/radiostatus/%s/%s/%s" % (e["shelf"], e["resource"], e["radio"])) or {}
+    return next((row for key, row in reply.items() if isinstance(row, dict) and key != "handler"), {})
+
+
+def set_radio(lf, radio, channel=None, antenna=None, txpower=None, country=None, mode=None, flags=None, freq=None):
+    """set_wifi_radio on one radio; only the values given change. The radio's own country is sent when none is
+    given (LANforge refuses the command without one). channel AUTO also puts the frequency back on AUTO."""
+    data = dict(_radio_eid(radio), country=country if country is not None else radio_status(lf, radio).get("country", 0))
+    if channel is not None:
+        data["channel"] = channel
+        if str(channel).upper() == "AUTO":
+            data["frequency"] = "AUTO"
+    if freq is not None:
+        data["frequency"] = freq
+    if antenna is not None:
+        data["antenna"] = ANTENNAS[antenna] if antenna in ANTENNAS else antenna
+    if txpower is not None:
+        data["txpower"] = txpower
+    if mode is not None:
+        data["mode"] = RADIO_MODES.get(mode, mode)
+    if flags is not None:
+        data.update(flags=flags, flags_mask=flags)
+    lf.json_post("/cli-json/set_wifi_radio", data)
+    logger.info("Radio %s: %s", radio, ", ".join("%s %s" % kv for kv in data.items() if kv[0] not in RADIO_KEYS))
+    return data
+
+
+def ip_series(first, count):
+    """first, first+1, ... (static IPs, one per port)."""
+    parts = [int(p) for p in first.split(".")]
+    base = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
+    return [".".join(str((base + i) >> s & 255) for s in (24, 16, 8, 0)) for i in range(count)]
+
+
+def set_ip(lf, ports, ip=None, netmask=None, gateway=None, dhcp=False):
+    """DHCP on every port, or static IPs counting up from `ip` (with netmask / gateway)."""
+    if dhcp:
+        each(lambda p: lf.json_post("/cli-json/set_port", dict(_eid(p), current_flags=0x80000000,
+                                                              interest=DHCP_INTEREST)), ports)
+    elif ip:
+        addrs = dict(zip(ports, ip_series(ip, len(ports))))
+        each(lambda p: lf.json_post("/cli-json/set_port", dict(
+            _eid(p), current_flags=0, interest=IP_INTEREST, ip_addr=addrs[p], netmask=netmask or "255.255.255.0",
+            **({"gateway": gateway} if gateway else {}))), ports)
+
+
+def vap_flags(security, channel=None, bandwidth=None):
+    """add_vap flags: security, 802.11d on 5/6 GHz, 802.11h + u on DFS channels, the bandwidth's ht flags."""
+    names = [VAP_SECURITY[security]] if security in VAP_SECURITY else []
+    if channel is not None and str(channel).upper() != "AUTO" and (is_6ghz(channel) or int(channel) >= 36):
+        names.append("enable_80211d")
+    if channel is not None and is_dfs(channel):
+        names += ["80211u_enable", "80211h_enable"]
+    names += BW_FLAGS.get(str(bandwidth), ())
+    return _flags(names, VAP_FLAGS)
+
+
+def create_vaps(lf, radio, num, ssid, security="open", passwd="[BLANK]", channel=None, bandwidth=None, mode=None,
+                prefix="vap", start="auto", ip=None, netmask=None, gateway=None, timeout=120):
+    """VAPs on one radio: radio channel first (if given), add_vap each, wait, admin up, static IPs. Returns eids."""
+    if channel is not None:
+        set_radio(lf, radio, channel=channel)
+        time.sleep(2)
+    e = _radio_eid(radio)
+    names = free_station_names(lf, radio, num, prefix, start)  # <prefix>NNNN, first unused on the resource
+    data = dict(e, flags=vap_flags(security, channel, bandwidth), ssid=ssid, mac="xx:xx:xx:xx:*:xx",
+                key=passwd if security != "open" else "[BLANK]")
+    if mode is not None:
+        data["mode"] = RADIO_MODES.get(mode, mode)
+    if security == "wpa3":
+        data["ieee80211w"] = 2  # SAE needs PMF required
+    each(lambda n: lf.json_post("/cli-json/add_vap", dict(data, ap_name=n.split(".")[-1])), names)
+    if not LFUtils.wait_until_ports_appear(lf.lfclient_url, names, timeout=timeout):
+        raise RuntimeError("VAPs did not appear: %s" % names)
+    each(lf.admin_up, names)
+    set_ip(lf, names, ip, netmask, gateway)
+    logger.info("%d VAP(s) on %s, SSID %s (%s): %s", len(names), radio, ssid, security, ", ".join(names))
+    return names
+
+
+def create_vlans(lf, parent, vids, ip=None, netmask=None, gateway=None, dhcp=False, timeout=120):
+    """802.1Q VLANs <parent>.<vid> on a parent port (add_vlan), DHCP or static IPs, admin up. Returns eids."""
+    e = _eid(parent)
+    names = ["%s.%s.%s.%s" % (e["shelf"], e["resource"], e["port"], vid) for vid in vids]
+    each(lambda vid: lf.json_post("/cli-json/add_vlan", dict(e, vid=vid)), vids)
+    if not LFUtils.wait_until_ports_appear(lf.lfclient_url, names, timeout=timeout):
+        raise RuntimeError("VLANs did not appear: %s" % names)
+    set_ip(lf, names, ip, netmask, gateway, dhcp)
+    each(lf.admin_up, names)
+    logger.info("%d VLAN(s) on %s: %s", len(names), parent, ", ".join(names))
+    return names
+
+
+def delete_ports(lf, names):
+    """Delete virtual ports of any kind (VAP, VLAN, monitor, station): rm_vlan each, wait until gone."""
+    each(lambda n: lf.rm_port(n, check_exists=True), names)
+    return LFUtils.wait_until_ports_disappear(base_url=lf.lfclient_url, port_list=names)
+
+
+def ssh_run(host, user, passwd, commands, port=22, get=None):
+    """Run shell commands on a LANforge resource over SSH (paramiko); get=(remote, local) also downloads a file."""
+    try:
+        import paramiko
+    except ImportError:
+        raise RuntimeError("SSH steps need paramiko: pip install paramiko")
+    ssh = paramiko.SSHClient()
+    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    ssh.connect(host, port, user, passwd, look_for_keys=False, allow_agent=False, timeout=15)
+    if get:
+        commands = list(commands) + ["sudo chmod 0644 %s" % shlex.quote(get[0])]
+    try:
+        for cmd in commands:
+            stdin, stdout, _ = ssh.exec_command(cmd, get_pty=True)
+            if "sudo" in cmd:
+                stdin.write(passwd + "\n")
+                stdin.flush()
+            logger.debug("%s: %s", cmd, stdout.read().decode(errors="replace").strip())
+        if get:
+            ssh.open_sftp().get(*get)
+            logger.info("Capture copied to %s", get[1])
+    finally:
+        ssh.close()
+
+
+def resource_ip(lf, port, mgr):
+    """The control IP of the port's resource (where its monitor runs); the manager for resource 1 / unknown."""
+    e = _eid(port)
+    row = list_resources(lf).get("%s.%s" % (e["shelf"], e["resource"])) or {}
+    return row.get("ctrl-ip") or mgr
+
+
+def sniff(lf, radio, channel, duration=60, bandwidth="20", center=None, monitor="moni0",
+          outfile="/home/lanforge/capture.pcap", local=None, filter_=None, snaplen=None, using="dumpcap",
+          ssh=None, keep=False):
+    """Capture on `radio` like lf_sniff_radio: radio to the channel, monitor port (bandwidth flags), iw sets the
+    frequency + width + center over SSH, sniff_port for `duration` s, monitor down, optional download, remove it.
+    ssh = {host, user, passwd, port} or None (no iw step: 20 MHz on the radio's channel)."""
+    e = _radio_eid(radio)
+    freq = channel_freq(channel)
+    center = center or center_freq(freq, bandwidth)
+    if str(bandwidth) not in ("20",) and not center:
+        raise ValueError("No center frequency for %s MHz at %s MHz: give --center_freq" % (bandwidth, freq))
+    set_radio(lf, radio, channel=int(channel[:-1]) + 190 if is_6ghz(channel) else channel, freq=freq,
+              flags=MONITOR_STATUS)
+    time.sleep(1)
+    name = "%s.%s.%s" % (e["shelf"], e["resource"], monitor)
+    lf.json_post("/cli-json/add_monitor", dict(e, ap_name=monitor, flags=_flags(BW_FLAGS[str(bandwidth)],
+                                                                                 MONITOR_FLAGS), flags_mask=0xFFFFFFFFFFFF))
+    if not LFUtils.wait_until_ports_appear(lf.lfclient_url, [name], timeout=60):
+        raise RuntimeError("Monitor %s did not appear" % name)
+    lf.admin_up(name)
+    time.sleep(5)
+    if ssh:
+        width = "" if str(bandwidth) == "20" else " %s %s" % (bandwidth, center)
+        ssh_run(ssh["host"], ssh["user"], ssh["passwd"], [". lanforge.profile; sudo iw dev %s set freq %s%s"
+                                                          % (monitor, freq, width)], ssh.get("port", 22))
+    data = dict(_eid(name), display="NA", outfile=outfile, duration=duration,
+                flags=sum(SNIFF_USING[u] for u in using.split(",")))
+    if snaplen is not None:
+        data["snaplen"] = snaplen
+    if filter_:
+        data["filter"] = filter_
+    lf.json_post("/cli-json/sniff_port", data)
+    logger.info("Capturing on %s (%s MHz, %s MHz wide%s) for %s s into %s", name, freq, bandwidth,
+                ", center %s" % center if center else "", duration, outfile)
+    time.sleep(duration + 2)
+    lf.admin_down(name)
+    time.sleep(2)
+    if local and ssh:
+        ssh_run(ssh["host"], ssh["user"], ssh["passwd"], [], ssh.get("port", 22), get=(outfile, local))
+    if not keep:
+        delete_ports(lf, [name])
+    return outfile
+
+
+def ports_command(lf, args):
+    """set_radio / vap / vlan / sniff subcommands (also lf_l3_l4_toolbox.py, its scenarios and workflows).
+    Returns {"radios": [...]} / {"ports": created} / {"deleted": [...]} / {"pcap": remote, "local": copy or None}."""
+    if args.cmd == "set_radio":
+        radios = split_list(args.radio)
+        for radio in radios:
+            set_radio(lf, radio, args.channel, args.antenna, args.txpower, args.country, args.radio_mode)
+        return {"radios": radios}
+    if args.cmd in ("vap", "vlan") and args.delete:
+        gone = split_list(args.delete)
+        delete_ports(lf, gone)
+        logger.info("Deleted %d port(s): %s", len(gone), ", ".join(gone))
+        return {"deleted": gone}
+    if args.cmd == "vap":
+        if not (args.radio and args.ssid):
+            raise ValueError("vap needs --radio and --ssid (or --delete)")
+        return {"ports": [n for radio in split_list(args.radio) for n in create_vaps(
+            lf, radio, args.num, args.ssid, args.security, args.passwd, args.channel, args.bandwidth,
+            args.radio_mode, args.prefix, args.start, args.ip, args.netmask, args.gateway)]}
+    if args.cmd == "vlan":
+        if not (args.port and args.vid):
+            raise ValueError("vlan needs --port and --vid (or --delete)")
+        return {"ports": create_vlans(lf, args.port, split_list(args.vid), args.ip, args.netmask, args.gateway,
+                                      args.dhcp)}
+    ssh = None if args.no_ssh else {"host": args.ssh_host or resource_ip(lf, args.radio, args.mgr),
+                                     "user": args.ssh_user, "passwd": args.ssh_passwd, "port": args.ssh_port}
+    sniff(lf, args.radio, args.channel, args.duration, args.bandwidth, args.center_freq, args.monitor_name,
+          args.outfile, args.local_outfile, args.filter, args.snaplen, args.sniff_using, ssh, args.keep_monitor)
+    return {"pcap": args.outfile, "local": args.local_outfile if ssh else None}
+
+
+def split_list(text):
+    return [t.strip() for t in str(text or "").split(",") if t.strip()]
+
+
+def add_ports_parsers(sub):
+    """CLI: set_radio, vap, vlan, sniff."""
+    radio_help = "radio EID(s), comma separated, e.g. 1.1.wiphy0,1.2.wiphy1"
+    channel_help = "channel number (6, 36, 149), 6 GHz with e (37e), or AUTO"
+    p = sub.add_parser("set_radio", help="configure radios: channel, antennas (NSS), tx power, country, mode")
+    p.add_argument("--radio", required=True, help=radio_help)
+    p.add_argument("--channel", help=channel_help)
+    p.add_argument("--antenna", choices=sorted(ANTENNAS), help="antennas / spatial streams in use (all = every one)")
+    p.add_argument("--txpower", help="tx power in dBm, or DEFAULT")
+    p.add_argument("--country", type=int, help="country code number (e.g. 840 = US); default: keep the radio's")
+    p.add_argument("--radio_mode", choices=sorted(RADIO_MODES), help="802.11 mode the radio allows")
+
+    p = sub.add_parser("vap", help="create virtual APs on radios (or --delete them)")
+    p.add_argument("--radio", help=radio_help + " (VAPs on each)")
+    p.add_argument("--num", type=int, default=1, help="VAPs per radio (default 1)")
+    p.add_argument("--ssid", help="SSID the VAPs broadcast")
+    p.add_argument("--security", default="open", choices=["open"] + sorted(VAP_SECURITY), help="default open")
+    p.add_argument("--passwd", default="[BLANK]", help="passphrase (not for open)")
+    p.add_argument("--channel", help=channel_help + "; sets the radio first (default: keep the radio's)")
+    p.add_argument("--bandwidth", choices=BANDWIDTHS, help="channel width in MHz (default: the radio's widest)")
+    p.add_argument("--radio_mode", choices=sorted(RADIO_MODES), help="802.11 mode of the VAP")
+    p.add_argument("--prefix", default="vap", help="name prefix (default vap) -> vapNNNN")
+    p.add_argument("--start", type=station_start, default="auto", help="numbering: auto (first unused) or a number")
+    p.add_argument("--delete", help="delete these VAPs instead, e.g. 1.1.vap0000,1.1.vap0001")
+    add_ip_args(p, dhcp=False)
+
+    p = sub.add_parser("vlan", help="create 802.1Q VLANs on a port (or --delete them)")
+    p.add_argument("--port", help="parent port, e.g. 1.1.eth1")
+    p.add_argument("--vid", help="VLAN IDs, comma separated, e.g. 10,20 -> 1.1.eth1.10, 1.1.eth1.20")
+    p.add_argument("--delete", help="delete these VLANs instead, e.g. 1.1.eth1.10")
+    add_ip_args(p, dhcp=True)
+
+    p = sub.add_parser("sniff", help="capture WiFi frames on a radio (monitor port, pcap on the LANforge)")
+    p.add_argument("--radio", required=True, help="radio EID, e.g. 1.1.wiphy3")
+    p.add_argument("--channel", required=True, help="channel number (6, 36), 6 GHz with e (37e)")
+    p.add_argument("--bandwidth", default="20", choices=BANDWIDTHS, help="capture width in MHz (default 20)")
+    p.add_argument("--center_freq", type=int, help="center MHz for 40+ MHz (default: the standard channel block)")
+    p.add_argument("--duration", type=int, default=60, help="seconds (default 60)")
+    p.add_argument("--monitor_name", default="moni0", help="monitor port name (default moni0)")
+    p.add_argument("--outfile", default="/home/lanforge/capture.pcap", help="pcap path on the LANforge resource")
+    p.add_argument("--local_outfile", help="also copy the pcap here (SFTP)")
+    p.add_argument("--filter", help='capture filter, e.g. "type mgt subtype beacon"')
+    p.add_argument("--snaplen", type=int, help="bytes kept per frame (default all)")
+    p.add_argument("--sniff_using", default="dumpcap", help="dumpcap (default) | tshark, comma list with "
+                                                            "mate_terminal / mate_xterm / mate_kill_dumpcap")
+    p.add_argument("--keep_monitor", action="store_true", help="leave the monitor port after the capture")
+    p.add_argument("--no_ssh", action="store_true", help="skip the SSH iw step (20 MHz on the radio's channel only; "
+                                                         "no --local_outfile)")
+    p.add_argument("--ssh_host", help="resource to SSH to (default: the radio's resource IP)")
+    p.add_argument("--ssh_user", default="lanforge")
+    p.add_argument("--ssh_passwd", default="lanforge")
+    p.add_argument("--ssh_port", type=int, default=22)
+
+
+def add_ip_args(p, dhcp):
+    p.add_argument("--ip", help="static IP of the first port; the next ports count up from it")
+    p.add_argument("--netmask", help="static netmask (default 255.255.255.0)")
+    p.add_argument("--gateway", help="static gateway")
+    if dhcp:
+        p.add_argument("--dhcp", action="store_true", help="use DHCP instead of a static IP")
+
+
+PORT_CMDS = ("set_radio", "vap", "vlan", "sniff")
+
+
 # ---- groups and profiles (as DeviceConfig.py / lf_interop_*.py: --file_name, --group_name, --profile_name) ----
 # group   = a named set of clients: any --device_list items (virtual or real) + "+N[@radio]" = N new virtual stations
 # profile = a named network: ssid, security, passwd, bssid (e.g. one DUT radio), mode + the enterprise options
@@ -1336,6 +1696,7 @@ def build_parser():
     add_confirmation_args(p, "radio plan of a group's new stations")
     add_group_parsers(sub)
     add_device_arg(sub.add_parser("disconnect", help="take selected clients off the network"))
+    add_ports_parsers(sub)
     p = sub.add_parser("delete", help="delete selected virtual stations")
     add_device_arg(p)
     p.add_argument("--cx", action="store_true", help="also stop and delete every CX / endpoint on those stations "
@@ -1354,9 +1715,9 @@ def main():
     try:
         sys.exit(execute(args) or 0)
     except (ValueError, RuntimeError) as error:
-        if args.cmd != "create":
+        if args.cmd not in ("create",) + PORT_CMDS:
             raise
-        sys.exit(f"Station creation: {error}")
+        sys.exit(f"{args.cmd}: {error}")
 
 
 def execute(args):
@@ -1375,6 +1736,9 @@ def execute(args):
         return
     if args.cmd in GROUP_CMDS:
         group_command(lf, args)
+        return
+    if args.cmd in PORT_CMDS:
+        ports_command(lf, args)
         return
     if args.cmd == "connect" and args.group_name:
         plan = group_plan(args)

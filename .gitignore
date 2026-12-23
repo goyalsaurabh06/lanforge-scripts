@@ -171,6 +171,6 @@ cython_debug/
 .pypirc
 
 # LANforge toolbox test reports/results (generated output); .md files stay tracked
-**/l3_l4_toolbox_results/**
-!**/l3_l4_toolbox_results/**/
-!**/l3_l4_toolbox_results/**/*.md
+**/toolbox_results/**
+!**/toolbox_results/**/
+!**/toolbox_results/**/*.md

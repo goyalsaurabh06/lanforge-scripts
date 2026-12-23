@@ -19,7 +19,7 @@ PURPOSE:
     PASS: every toolbox endpoint passes, every client roamed at least --min_roams times (attenuators default: one
     per leg of --roam_path) and no roam took longer than --max_roam_time s.
 
-    Output, one folder per run (<date_time>_roam) in codex_toolbox/l3_l4_toolbox_results/:
+    Output, one folder per run (<date_time>_roam) in codex_toolbox/toolbox_results/:
       <stem>_<sweep>.csv (+ _summary.csv)   toolbox results of the sweep
       <stem>_track.csv          per second per client: where (attenuation / robot point), AP, channel, signal, IP,
                                 received Mbps
@@ -473,7 +473,7 @@ def run(lf, args, mover):
 
 def parse_args():
     parser = argparse.ArgumentParser(prog="toolbox_roaming_standalone.py", epilog=__doc__,
-                                     description="Roaming under L3 / L4 traffic: move clients AP to AP while testing",
+                                     description="Roaming under traffic: move clients AP to AP while testing",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mgr", default="localhost", help="LANforge manager IP/hostname (GUI JSON API)")
     parser.add_argument("--mgr_port", type=int, default=8080, help="LANforge JSON API port")
@@ -565,7 +565,7 @@ def main():
     tb.lf_create_station.set_workers(args.workers)
     tb.lf_create_station.set_bgscan(getattr(args, "bgscan", None))
     args.cmd = "roam"  # results folder <date_time>_roam
-    args.csv = tb.result_file(args.csv or "l3_l4_roam.csv", args)
+    args.csv = tb.result_file(args.csv or None, args)
     try:
         sys.exit(start(Realm(args.mgr, args.mgr_port), args))
     finally:

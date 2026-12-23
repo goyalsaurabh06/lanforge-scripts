@@ -150,7 +150,7 @@ def filter_runtime_lanforge_errors(enabled=True):
     for handler in logging.getLogger().handlers:
         if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
             handler.addFilter(RuntimeLFRequestFilter())
-RESULTS_DIR = os.path.join(HERE, "l3_l4_toolbox_results")
+RESULTS_DIR = os.path.join(HERE, "toolbox_results")
 
 
 def split_commas(text):
@@ -1341,7 +1341,8 @@ def monitor(lf, args, names, csv_file=None, *, duration=None, stop=None, watch=N
     sampler = Monitor(lf, list(names), csv_file or args.csv, args.interval, not args.no_probe, args.flush,
                       getattr(args, "group_of", None), dut_bssids(args), watch=watch,
                       detailed=args.detailed_csv, wifi_msgs=not args.no_wifi_msgs, layers=LAYERS,
-                      multithread=getattr(args, "multithread", False))
+                      multithread=getattr(args, "multithread", False),
+                      extended=not getattr(args, "no_extended_stats", False))
     if on_ready is not None:
         on_ready()
     sampler.run(duration, stop=stop, on_sample=on_sample)
@@ -1980,6 +1981,10 @@ def add_monitor_args(p, test=False, *, include_csv=True):
                                                            "for now: the code is commented out in Monitor.sample)")
     p.add_argument("--no_wifi_msgs", action="store_true",
                    help="do not collect WiFi messages (default: every supplicant / driver message of the run's clients, GET /wifi-msgs, once into <csv stem>_wifi_msgs.csv, for debugging)")
+    p.add_argument("--no_extended_stats", action="store_true",
+                   help="do not collect the extended Port Manager stats (default: GET /wifi-stats/all/ bandwidth / MCS / "
+                        "NSS / A-MPDU counters and GET /mlo/all MLO links of the run's clients every sample into "
+                        "<csv stem>_wifi_stats.csv / _mlo.csv, charted in the report when there is data)")
     p.add_argument("--flush", type=int, default=60,
                    help="seconds between CSV writes; memory is freed after each (0 = write only at the end)")
     if test:
@@ -2051,6 +2056,7 @@ def build_parser():
     lf_create_station.add_create_args(sub.add_parser("stations", help="new virtual stations (radio plan + confirm)"),
                                       allow_cleanup=True)
     lf_create_station.add_group_parsers(sub)  # groups / profiles / dut, as lf_create_station.py
+    lf_create_station.add_ports_parsers(sub)  # set_radio / vap / vlan / sniff, as lf_create_station.py
 
     p = sub.add_parser("create", help="create endpoints of --proto on clients (virtual or real)")
     lf_create_station.add_device_arg(p)
@@ -2106,11 +2112,12 @@ def parse_args(argv=None):
 
 
 def dynamic_csv_name(args):
-    """Readable default CSV name from the command, mover, selected suites, and execution mode."""
-    parts = ["l3_l4", args.cmd]
+    """Readable default CSV name from the test combination (+ execution mode): a suite is named by its tests
+    alone (http-ftp-tcp_parallel.csv); other commands lead with the command (and mover), e.g. roam_robot_udp.csv."""
+    tests = getattr(args, "test", None) or getattr(args, "tests", None) or getattr(args, "proto", None)
+    parts = [] if args.cmd == "suite" and tests else [args.cmd]
     if args.cmd == "roam" and getattr(args, "mover", None):
         parts.append(args.mover)
-    tests = getattr(args, "test", None) or getattr(args, "tests", None) or getattr(args, "proto", None)
     if tests:
         parts.append(str(tests).replace(",", "-"))
     if args.cmd in ("suite", "run") and getattr(args, "execution", None):
@@ -2174,6 +2181,14 @@ def scenario_stations(lf, args):
 def scenario_groups(lf, args):
     """groups / profiles / dut, as lf_create_station.py."""
     return lf_create_station.group_command(lf, args)
+
+
+def scenario_ports(lf, args):
+    """set_radio / vap / vlan / sniff, as lf_create_station.py (radios, virtual APs, VLANs, WiFi capture)."""
+    try:
+        lf_create_station.ports_command(lf, args)
+    except (ValueError, RuntimeError) as error:
+        raise SystemExit(f"{args.cmd}: {error}") from error
 
 
 def scenario_create(lf, args):
@@ -2289,6 +2304,8 @@ SCENARIOS = {
 }
 for _cmd in lf_create_station.GROUP_CMDS:  # groups / profiles / dut
     SCENARIOS[_cmd] = scenario_groups
+for _cmd in lf_create_station.PORT_CMDS:  # set_radio / vap / vlan / sniff
+    SCENARIOS[_cmd] = scenario_ports
 
 
 def setup(args, argv=None):

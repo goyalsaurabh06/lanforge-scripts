@@ -24,8 +24,8 @@ PURPOSE:
     the available ping, WiFi message, and monitor diagnostic CSVs for the run.
 
 EXAMPLES:
-    ./lf_l3_l4_report.py l3_l4_toolbox_results/2026-11-17_10-00-00_suite_tcp-udp/        # every run in the folder
-    ./lf_l3_l4_report.py l3_l4_toolbox_results/2026-11-17_10-00-00_suite_tcp-udp/l3_l4_suite.csv --pass_pct 90
+    ./lf_l3_l4_report.py toolbox_results/2026-11-17_10-00-00_suite_tcp-udp/        # every run in the folder
+    ./lf_l3_l4_report.py toolbox_results/2026-11-17_10-00-00_suite_tcp-udp/tcp-udp_parallel.csv --pass_pct 90
 
 COPYRIGHT:
     Copyright (C) 2020-2026 Candela Technologies Inc
@@ -1138,6 +1138,162 @@ def mobility_section(mob, names=None):
                            '</thead><tbody>%s</tbody></table>' % rows_, "Event table")))
 
 
+# ---- extended Port Manager: /wifi-stats/all/ distributions and /mlo/all links (as the webGUI's MLMR / eMLSR) ----
+
+AMPDU_LENS = ("0_1", "2_10", "11_19", "20_28", "29_37", "38_46", "47_55", "56_79", "80_103", "104_127", "128_151",
+              "152_175", "176_199", "200_223", "224_247")
+EXT_GROUPS = (  # (title, rx fields, tx fields, labels) over the counters the monitor writes to <stem>_wifi_stats.csv
+    ("Wi-Fi bandwidth", ["v_rx_bw_%d" % b for b in (20, 40, 80, 160, 320)],
+     ["v_tx_bw_%d" % b for b in (20, 40, 80, 160, 320)], ["%d MHz" % b for b in (20, 40, 80, 160, 320)]),
+    ("Wi-Fi MCS", ["v_rx_mcs_%d" % i for i in range(14)], ["v_tx_mcs_%d" % i for i in range(14)],
+     ["MCS %d" % i for i in range(14)]),
+    ("Wi-Fi NSS", ["v_rx_nss_%d" % i for i in range(1, 5)], ["v_tx_nss_%d" % i for i in range(1, 5)],
+     ["NSS %d" % i for i in range(1, 5)]),
+    ("A-MPDU length", ["rx_ampdu_len_" + b for b in AMPDU_LENS], ["tx_ampdu_len_" + b for b in AMPDU_LENS],
+     [b.replace("_", "-") for b in AMPDU_LENS]))
+EXT_COLORS = ("var(--ac1)", "var(--ac2)", "var(--ac3)", "var(--ac4)", "#8e5bd0", "#d0457f", "#4aa3a8", "#7a8a2e")
+
+
+def counter_deltas(rows_):
+    """{source: {field: counted during the run}} from cumulative counter samples: last - first per source (a
+    radio shared by several clients counts once); a counter that went down was reset, so its last value counts."""
+    first, last = {}, {}
+    for r in rows_:
+        src = r.get("source") or r.get("port")
+        first.setdefault(src, r)
+        last[src] = r
+    out = {}
+    for src, end in last.items():
+        out[src] = {f: (lambda a, b: b - a if b >= a else b)(_num(first[src].get(f)), _num(v))
+                    for f, v in end.items() if f not in ("timestamp", "port", "client name", "source")}
+    return out
+
+
+def bar_chart_svg(labels, series, unit="%"):
+    """Grouped vertical bars: series = [(name, color, [value per label])]."""
+    w, h, left, bottom, top = 760, 230, 40, 34, 10
+    hi = nice_max(max([v for _, _, vals in series for v in vals] + [1]))
+    slot = (w - left - 10) / max(len(labels), 1)
+    bw = slot * 0.8 / max(len(series), 1)
+    y = lambda v: top + (h - top - bottom) * (1 - v / hi)  # noqa: E731
+    out = ['<svg viewBox="0 0 %d %d" class="ext-svg" role="img">' % (w, h)]
+    for k in range(5):
+        v = hi * k / 4
+        out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="ext-g"/><text x="%d" y="%.1f" class="ext-t" '
+                   'text-anchor="end">%g%s</text>' % (left, w - 10, y(v), y(v), left - 4, y(v) + 4, round(v, 1), unit))
+    for i, label in enumerate(labels):
+        x0 = left + i * slot + slot * 0.1
+        for j, (name, color, vals) in enumerate(series):
+            v = vals[i]
+            out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"><title>%s %s: %g%s</title>'
+                       '</rect>' % (x0 + j * bw, y(v), max(bw - 1, 1), h - bottom - y(v), color, e(name), e(label),
+                                    round(v, 2), unit))
+        out.append('<text x="%.1f" y="%d" class="ext-t" text-anchor="middle">%s</text>' % (
+            left + i * slot + slot / 2, h - bottom + 14, e(label)))
+    return "".join(out) + "</svg>"
+
+
+def line_chart_svg(lines, unit="Mbps"):
+    """lines = [(name, color, [(seconds, value)])] on one time axis."""
+    w, h, left, bottom, top = 760, 240, 48, 30, 22
+    xs = [x for _, _, pts in lines for x, _ in pts] or [0]
+    xmax = max(max(xs), 1)
+    hi = nice_max(max([v for _, _, pts in lines for _, v in pts] + [1]))
+    X = lambda s: left + (w - left - 10) * s / xmax  # noqa: E731
+    Y = lambda v: top + (h - top - bottom) * (1 - v / hi)  # noqa: E731
+    out = ['<svg viewBox="0 0 %d %d" class="ext-svg" role="img">' % (w, h)]
+    for k in range(5):
+        v = hi * k / 4
+        out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="ext-g"/><text x="%d" y="%.1f" class="ext-t" '
+                   'text-anchor="end">%g</text>' % (left, w - 10, Y(v), Y(v), left - 4, Y(v) + 4, round(v, 1)))
+        s = xmax * k / 4
+        out.append('<text x="%.1f" y="%d" class="ext-t" text-anchor="middle">%s</text>' % (
+            X(s), h - 10, "%g s" % round(s, 1) if xmax < 120 else "%g min" % round(s / 60, 1)))
+    for name, color, pts in lines:
+        out.append('<polyline fill="none" stroke="%s" stroke-width="1.8" points="%s"><title>%s</title></polyline>' % (
+            color, " ".join("%.1f,%.1f" % (X(s), Y(v)) for s, v in pts), e(name)))
+    out.append('<text x="%d" y="12" class="ext-t" text-anchor="end">%s</text>' % (left - 4, unit))
+    return "".join(out) + "</svg>"
+
+
+def legend_html(items):
+    return '<div class="legend">%s</div>' % "".join(
+        '<span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:%s;margin-right:5px">'
+        '</i>%s</span>' % (c, e(n)) for n, c in items)
+
+
+def wifi_stats_section(stem, names):
+    """Bandwidth / MCS / NSS / A-MPDU share of the frames the run's clients received (download) and sent (upload)."""
+    deltas = counter_deltas(rows(stem + "_wifi_stats.csv"))
+    if not deltas:
+        return ""
+    total = lambda fields: [sum(d.get(f, 0) for d in deltas.values()) for f in fields]  # noqa: E731
+    cards = []
+    for title, rx, tx, labels in EXT_GROUPS:
+        dl, ul = total(rx), total(tx)
+        if not sum(dl) and not sum(ul):
+            continue
+        pct = lambda vals: [100.0 * v / sum(vals) if sum(vals) else 0.0 for v in vals]  # noqa: E731
+        series = [("Download (received)", "var(--ac3)", pct(dl)), ("Upload (sent)", "var(--ac4)", pct(ul))]
+        cards.append('<div class="card pad"><h3 class="ext-h">%s</h3>%s%s</div>' % (
+            title, legend_html([(n, c) for n, c, _ in series]), bar_chart_svg(labels, series)))
+    if not cards:
+        return ""
+    clients = sorted({r["port"]: r.get("source") for r in rows(stem + "_wifi_stats.csv")}.items())
+    radio = [p for p, s in clients if s and s != p]
+    note = (" · %d client(s) reported by their radio: %s" % (len(radio), ", ".join(names.get(p, p) for p in radio))
+            if radio else "")
+    return ('<h2>Wi-Fi stats<small>extended Port Manager (GET /wifi-stats/all/) · share of frames per bandwidth, MCS, '
+            'NSS and A-MPDU length during the run, %d client(s)%s</small></h2><div class="ext-grid">%s</div>' % (
+                len(clients), e(note), "".join(cards)))
+
+
+def mlo_section(stem, names):
+    """Per MLO link (GET /mlo/all): rates over time, and a table of channel / width / NSS / RSSI / share active."""
+    data = rows(stem + "_mlo.csv")
+    if not data:
+        return ""
+    t0 = datetime.strptime(data[0]["timestamp"], "%Y-%m-%d %H:%M:%S")
+    links = OrderedDict()
+    for r in data:
+        links.setdefault((r["port"], r["link"]), []).append(r)
+    label = lambda port, link, rs: "%s · link %s (ch %s)" % (  # noqa: E731
+        names.get(port, port), link.split(".")[-2] if link.count(".") >= 4 else link, rs[-1].get("channel") or "?")
+    stamps = sorted({r["timestamp"] for r in data})
+    spread = (datetime.strptime(stamps[-1], "%Y-%m-%d %H:%M:%S") - t0).seconds
+    # time from the first sample; samples within one second (very short runs) are spread by their order instead
+    sec = (lambda r: (datetime.strptime(r["timestamp"], "%Y-%m-%d %H:%M:%S") - t0).seconds) if spread else \
+        (lambda r: stamps.index(r["timestamp"]))
+    charts, legend, table = [], [], []
+    for direction, field in (("Download (link rx rate)", "rx rate (last)"), ("Upload (link tx rate)", "tx rate (last)")):
+        lines = [(label(p, l, rs), EXT_COLORS[i % len(EXT_COLORS)], [(sec(r), _num(r.get(field)) / 1e6) for r in rs])
+                 for i, ((p, l), rs) in enumerate(links.items())]
+        if any(v for _, _, pts in lines for _, v in pts):
+            charts.append('<div class="card pad"><h3 class="ext-h">%s</h3>%s%s</div>' % (
+                direction, legend_html([(n, c) for n, c, _ in lines]), line_chart_svg(lines)))
+    for (p, l), rs in links.items():
+        avg = lambda f: sum(_num(r.get(f)) for r in rs) / len(rs)  # noqa: E731
+        active = sum(str(r.get("active")).lower() in ("true", "1", "yes") for r in rs) * 100.0 / len(rs)
+        moved = lambda f: max(_num(rs[-1].get(f)) - _num(rs[0].get(f)), 0)  # noqa: E731
+        table.append('<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td class="num">%s</td>'
+                     '<td class="num">%.0f%%</td><td class="num">%.1f</td><td class="num">%.2f</td><td class="num">%.2f</td>'
+                     '<td class="num">%.1f / %.1f</td></tr>' % (
+                         e(names.get(p, p)), e(l), e(rs[-1].get("channel") or "—"), e(rs[-1].get("bandwidth") or "—"),
+                         e(rs[-1].get("nss") or "—"), active, avg("rx signal"), avg("rx rate (last)") / 1e6,
+                         avg("tx rate (last)") / 1e6, moved("rx bytes") / 1e6, moved("tx bytes") / 1e6))
+    return ('<h2>MLO links<small>extended Port Manager (GET /mlo/all) · %d link(s) on %d client(s)</small></h2>'
+            '<div class="ext-grid">%s</div>%s' % (len(links), len({p for p, _ in links}), "".join(charts), table_view(
+                '<table><thead><tr><th>Client</th><th>Link</th><th>Channel</th><th>Bandwidth</th><th>NSS</th>'
+                '<th>Active</th><th>RSSI avg dBm</th><th>RX avg Mbps</th><th>TX avg Mbps</th><th>RX / TX MB</th></tr>'
+                '</thead><tbody>%s</tbody></table>' % "".join(table), "MLO link table")))
+
+
+def extended_section(stem, names=None):
+    """Both extended Port Manager sections; empty when the run has no such data."""
+    names = names or {}
+    return wifi_stats_section(stem, names) + mlo_section(stem, names)
+
+
 def table_view(html_table, label="Client averages"):
     return '<details class="tv"><summary>%s</summary><div class="card tw">%s</div></details>' % (e(label), html_table)
 
@@ -1474,6 +1630,7 @@ def build_page(run, summ=None, floorplan_json=None):
             client["label"] = e(names.get(port, port))
             client["table"] = mobility_client_table({port: client}, names)
     extra = mobility_section(mob, names) + extra
+    extra += extended_section(stem, names)  # /wifi-stats/all/ + /mlo/all charts when the run has them
     data = json.dumps({"secs": secs, "t0": ts[0] if ts else "", "series": series, "qos": qos_data, "mob": mob,
                        "l4_averages": l4_averages,
                        "mcast_tos": mcast_tos, "info": suite_details(stem, combined, summary)})
@@ -1489,7 +1646,8 @@ def build_page(run, summ=None, floorplan_json=None):
     robot = robot_section(run, floorplan_json, names) or hop_section(run, names)
     return TEMPLATE.format(
         notice=notice, robot=robot, robot_css=ROBOT_CSS if robot else "", robot_js=ROBOT_JS if robot else "",
-        title="L3 / L4 test run · " + (ts[0][:16] if ts else os.path.basename(run)) +
+        title="Candela Report · " + (e(" + ".join(tests_all)) + " · " if tests_all else "") +
+              (ts[0][:16] if ts else os.path.basename(run)) +
               (" · attenuation %s dB" % step.group(1) if step else ""), folder=e(os.path.basename(run)),
         mgr=e(mgr), dur=e(dur), samples=len(ts), gap="%.0f s" % (sum(gaps) / len(gaps)) if gaps else "—",
         overall=percent_text(overall_rate), total_results=total_results,
@@ -1625,7 +1783,7 @@ def qos_section(combined, ts):
 
 TEMPLATE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>L3 L4 Test Report</title>
+<title>Candela Report</title>
 <style>
 :root {{ color-scheme: light; --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#898781;
   --grid:#e1e0d9; --axis:#c3c2b7; --ring:rgba(11,11,11,.10); --s1:#2a78d6; --good:#0ca30c; --good-ink:#006300;
@@ -1670,6 +1828,9 @@ tbody tr:last-child td {{ border-bottom:0; }} .num {{ white-space:nowrap; }} td.
 .sw {{ display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:-1px; }}
 .chart .info {{ border-top:1px solid var(--grid); margin-top:8px; padding-top:8px; font-size:12.5px; color:var(--ink2); line-height:1.7; }}
 .chart .info b {{ color:var(--ink); font-weight:600; }} .chart .info code {{ font:12px ui-monospace,Menlo,monospace; color:var(--ink); word-break:break-all; }}
+.ext-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:12px; }}
+.ext-h {{ font-size:13px; margin:0 0 4px; font-weight:600; }} .ext-svg {{ width:100%; height:auto; }}
+.ext-g {{ stroke:var(--grid); stroke-width:1; }} .ext-t {{ fill:var(--ink2); font-size:10px; }}
 .legend {{ display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--ink2); margin:2px 0 6px; }}
 .rc {{ padding:12px 16px 8px; position:relative; --rc-name:170px; --rc-badge:64px; }}
 .rc-row {{ display:grid; gap:14px; align-items:center; min-height:26px; border-bottom:1px solid var(--grid); }}
@@ -2294,7 +2455,7 @@ def write_html(run, floorplan_json=None):
     else:
         page = build_page(run, steps[0] if steps else None, floorplan_json)
     links = []
-    for suffix in ("_monitor_log.csv", "_wifi_msgs.csv", "_ping.csv", "_port_reset.csv"):
+    for suffix in ("_monitor_log.csv", "_wifi_msgs.csv", "_ping.csv", "_port_reset.csv", "_wifi_stats.csv", "_mlo.csv"):
         for path in sorted(glob.glob(os.path.join(run, "*" + suffix))):
             name = os.path.basename(path)
             links.append('<li><a href="%s">%s</a></li>' % (urllib.parse.quote(name, safe=""), e(name)))

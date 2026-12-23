@@ -6,7 +6,7 @@ This file is the durable context for any developer or coding agent continuing wo
 
 The active checkout is `/Users/mac/Projects/sg/lanforge-scripts`. The toolbox lives in `py-scripts/codex_toolbox`
 and uses the LANforge dependencies in that checkout. Historical run artifacts cited below are in the previous
-checkout at `/Users/mac/Projects/lanforge-scripts/py-scripts/codex_toolbox/l3_l4_toolbox_results`.
+checkout at `/Users/mac/Projects/lanforge-scripts/py-scripts/codex_toolbox/toolbox_results`.
 
 ## Scope and non-negotiable requirements
 
@@ -50,12 +50,12 @@ checkout at `/Users/mac/Projects/lanforge-scripts/py-scripts/codex_toolbox/l3_l4
 | `cli_guide.html` and `workflow_guide.html` | Generated offline HTML guides. Both include the script example and testcase arguments (`tool_docs/script-walkthrough.md`) and the step-by-step command page `tool_docs/workflow-commands.md` (quick reference, every workflow command with options, the runnable script, example results). |
 | `tools/toolbox_check.py` | Offline regression and import checks |
 | `tools/gen_suites_docs.py` | Generates or refreshes suite API documentation from the CLI parser |
-| `l3_l4_toolbox_results/` | Local test artifacts, CSVs, logs, summaries, run metadata, and HTML reports |
+| `toolbox_results/` | Local test artifacts, CSVs, logs, summaries, run metadata, and HTML reports |
 
 Scenario plans accept full-line `//` comments. Comments are ignored before parsing and do not affect step fingerprints.
 
 The CLI-first entry point is `workflow --run-id ID`. Its stages use the normal station, traffic, and monitor arguments.
-The saved manager and outputs live under `l3_l4_toolbox_results/workflows/ID/`. It uses the same stage executor,
+The saved manager and outputs live under `toolbox_results/workflows/ID/`. It uses the same stage executor,
 output locking, and CSV and report functions as the JSON scenario. Steps are numbered, not named (see below).
 On a retry, the caller supplies the options again. Raw CLI arguments, including Wi-Fi passwords, are not serialized
 in workflow checkpoints.
@@ -427,20 +427,20 @@ check covers full-radio replacement, scope, associated traffic, cancellation, an
 - A max-client run created 38 virtual stations and included existing real clients.
 - The traffic run exercised HTTP, FTP, browser, video, TCP, UDP, TCP6, UDP6, QoS, multicast, ping, and Generic.
 - A separate port-reset run selected 40 eligible clients.
-- Artifacts are under `l3_l4_toolbox_results/2026-11-26_11-04-49_max_clients_all_suites` and the earlier adjacent max-client directories.
+- Artifacts are under `toolbox_results/2026-11-26_11-04-49_max_clients_all_suites` and the earlier adjacent max-client directories.
 - Some historical logs contain the old `cdxall` prefix because they predate the requirement to use `sta`. New runs should use `sta`.
 - A 2026-11-26 live concurrency check used 46 clients and 558 endpoints across HTTP, FTP, browser, video, TCP,
   UDP, TCP6, UDP6, QoS, multicast, and ping. Four concurrent snapshots averaged 15.68 seconds each. Average bulk
   query times were L3 14.80 seconds, Generic 3.70 seconds, L4 2.41 seconds, and Port Manager 0.28 seconds. L3 was
   the limiting query, so concurrency reduced cycle latency but did not increase the 60-second run beyond four
   complete snapshots. Artifacts are in
-  `l3_l4_toolbox_results/2026-11-26_17-22-49_suite_http-ftp-browser-video-tcp-udp-tcp6-udp6-qos-mcast-ping`.
+  `toolbox_results/2026-11-26_17-22-49_suite_http-ftp-browser-video-tcp-udp-tcp6-udp6-qos-mcast-ping`.
 
 ### LANforge 10.28.3.23
 
 - The system exposed 126 connected existing clients during the verified run.
 - All supported suites were exercised in series and in a combined parallel run.
-- The latest combined run is under `l3_l4_toolbox_results/2026-11-26_11-40-53_10.28.3.23_all_suites_parallel/parallel`.
+- The latest combined run is under `toolbox_results/2026-11-26_11-40-53_10.28.3.23_all_suites_parallel/parallel`.
 - The current percentage-based HTML report is `report.html` in that directory.
 - The older series directory `2026-11-26_11-31-09_10.28.3.23_all_suites_existing_max` contains individual suite artifacts. Some older HTML snapshots still contain legacy PASS/FAIL presentation because they were generated before the report change. Rebuilding them with the current reporting module updates their presentation.
 
@@ -535,6 +535,75 @@ The five reports regenerated after the percentage change passed browser checks. 
 - Keep user-facing percentage denominators explicit and tied to eligible clients or attempts.
 - Keep diagnostic details visible even when they do not participate in the threshold verdict.
 - Rebuild generated documentation when parser options or public suite wrappers change.
+
+## Radios, virtual APs, VLANs and WiFi capture
+
+Four lab-setup commands, taken from the webGUI's `lf_modify_radio.py`, `create_vap.py` and `lf_sniff_radio.py`
+(VLANs from lanforge-scripts' `create_qvlan.py`). They live in `lf_create_station.py`. They are also
+commands of `lf_l3_l4_toolbox.py`, steps of a JSON scenario and of a workflow, and calls in `lf_l3_l4_suites.py` and
+`toolbox_workflow.Workflow`. Not yet run on a lab: checked against a fake LANforge (`tools/toolbox_check.py`).
+
+| Command | What it does | LANforge commands |
+|---|---|---|
+| `set_radio` | channel (`36`, `37e` for 6 GHz, `AUTO`), `--antenna` 1x1..8x8 / all, `--txpower`, `--country`, `--radio_mode` on one or more radios | `set_wifi_radio` |
+| `vap` | `--num` VAPs per `--radio`: `--ssid`, `--security` open/wep/wpa/wpa2/wpa3, `--channel`, `--bandwidth` 20..320, static `--ip`; `--delete` removes | `set_wifi_radio`, `add_vap`, `set_port` |
+| `vlan` | 802.1Q VLANs `--vid 10,20` on `--port 1.1.eth1`, `--dhcp` or static `--ip`; `--delete` removes | `add_vlan`, `set_port` |
+| `sniff` | monitor port on `--radio`, `--channel` + `--bandwidth` (center frequency worked out, or `--center_freq`), `--duration` s capture, `--local_outfile` copy; monitor removed after | `set_wifi_radio`, `add_monitor`, `sniff_port`, `iw` over SSH |
+
+VAP flags follow `create_vap.py`: the security flag, 802.11d on 5/6 GHz, 802.11h + 802.11u on DFS channels 52-144,
+the bandwidth's HT flags, and PMF required (`ieee80211w` 2) for WPA3. For widths over 20 MHz, `sniff` needs SSH to the
+radio's resource (`--ssh_user` / `--ssh_passwd`, default lanforge/lanforge; needs `pip install paramiko`).
+`--no_ssh` captures at 20 MHz on the radio's channel.
+
+```bash
+# the same options for lf_create_station.py and lf_l3_l4_toolbox.py
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 set_radio --radio 1.1.wiphy0 --channel 36 --antenna 2x2
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --ssid lab-ap --security wpa2 \
+    --passwd '<wifi-password>' --channel 36 --bandwidth 80
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 vlan --port 1.1.eth1 --vid 10,20 --dhcp
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 sniff --radio 1.1.wiphy3 --channel 36 --bandwidth 80 \
+    --duration 30 --local_outfile ./capture.pcap
+
+# workflow: saved as setup #N / capture #N under the run ID (a sniff's pcap goes into its step folder)
+python3 lf_l3_l4_toolbox.py workflow --run-id lab-004 --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --ssid lab-ap \
+    --security wpa2 --password-env VAP_PASSWORD
+python3 lf_l3_l4_toolbox.py workflow --run-id lab-004 sniff --radio 1.1.wiphy3 --channel 36 --duration 30
+```
+
+JSON scenario steps take the command's options in `args`. A VAP passphrase can come from `{"password_env": "NAME"}`:
+
+```json
+{"id": "radio", "action": "set_radio", "args": ["--radio", "1.1.wiphy0", "--channel", "36"]},
+{"id": "ap", "action": "vap", "args": ["--radio", "1.1.wiphy0", "--ssid", "lab-ap", "--security", "wpa2",
+                                      "--passwd", {"password_env": "VAP_PASSWORD"}]},
+{"id": "vlans", "action": "vlan", "args": ["--port", "1.1.eth1", "--vid", "10,20", "--dhcp"]},
+{"id": "capture", "action": "sniff", "args": ["--radio", "1.1.wiphy3", "--channel", "36", "--duration", "30"]}
+```
+
+Python: `lf_l3_l4_suites.set_radio(mgr, radio, channel=...)`, `.vap(mgr, radio=..., ssid=...)`, `.vlan(...)`,
+`.sniff(mgr, radio, channel, ...)`; `Workflow(run_id).set_radio(...)` / `.vap(...)` / `.vlan(...)` / `.sniff(...)`;
+`examples/workflow_api_example.py ... radio | vap | vlan | sniff`.
+
+## Extended Port Manager stats: Wi-Fi stats and MLO links
+
+Every monitored run also reads the extended Port Manager data the webGUI's eMLSR, MLMR and Wi-Fi capacity scripts
+use. This is on by default; `--no_extended_stats` turns it off.
+
+- `GET /wifi-stats/all/`: bandwidth (20-320 MHz), MCS 0-13, NSS 1-4 and A-MPDU length counters, received (`v_rx_*`,
+  `rx_ampdu_*`) and sent (`v_tx_*`, `tx_ampdu_*`), per client. A client without its own row gets its parent radio's,
+  and the `source` column says which. Written to `<csv stem>_wifi_stats.csv`.
+- `GET /mlo/all`: per MLO link of each client: active, channel, bandwidth, NSS, RSSI, noise, rx / tx rate (last),
+  bytes, packets, link MACs. Written to `<csv stem>_mlo.csv`.
+
+A file is written only when LANforge returns data for the run's clients. When one has rows, the report adds the
+following charts by itself:
+- **Wi-Fi stats:** the share of frames per bandwidth, MCS, NSS and A-MPDU length, for download and upload. The
+  counters are cumulative, so the chart uses last minus first per client. A radio shared by several clients is
+  counted once, and a counter that reset is handled.
+- **MLO links:** each link's rx and tx rate over time, plus a table per link with channel, bandwidth, NSS, share of
+  time active, average RSSI, average rates and MB moved.
+
+Not yet run on a lab: checked with fake LANforge replies (`tools/toolbox_check.py`).
 
 ## Known limitations and follow-up checks
 

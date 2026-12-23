@@ -19,7 +19,7 @@ PURPOSE:
       rounds()          each round: suites, clients, passed / failed endpoints, success_pct, CSV paths
 
     Every call runs the same workflow code as the command line (toolbox_scenario.run_workflow): the same checks,
-    checkpoint (l3_l4_toolbox_results/workflows/ID/scenario_state.json), numbering, CSVs and reports, so a shell
+    checkpoint (toolbox_results/workflows/ID/scenario_state.json), numbering, CSVs and reports, so a shell
     block, this module and a later script can all work on the same run ID. Named step IDs exist only in JSON
     scenario plans (scenario()).
 
@@ -255,6 +255,28 @@ class Workflow:
         """The combined report of round numbers (default every completed round)."""
         self.command("report", retry=retry, rounds=comma(rounds))
         return self.first("reports")
+
+    # ---- lab setup and capture (setup #N / capture #N steps) ----
+
+    def set_radio(self, radio, retry=False, **options):
+        """Configure radios: radio="1.1.wiphy0,1.1.wiphy1", channel= (36, 37e, AUTO), antenna= (1x1 .. 4x4, all),
+        txpower=, country=, radio_mode= (lf_create_station.py set_radio)."""
+        return self.command("set_radio", retry=retry, radio=comma(radio), **options)
+
+    def vap(self, radio=None, ssid=None, retry=False, **options):
+        """Virtual APs: radio=, ssid=, num=, security=, passwd= or password_env=, channel=, bandwidth=, ip= /
+        netmask= / gateway= ...; delete="1.1.vap0000,..." removes them instead (lf_create_station.py vap)."""
+        return self.command("vap", retry=retry, radio=comma(radio), ssid=ssid, **options)
+
+    def vlan(self, port=None, vid=None, retry=False, **options):
+        """802.1Q VLANs: port="1.1.eth1", vid="10,20" (or a list), dhcp=True or ip= / netmask= / gateway=;
+        delete="1.1.eth1.10" removes them instead (lf_create_station.py vlan)."""
+        return self.command("vlan", retry=retry, port=port, vid=comma(vid), **options)
+
+    def sniff(self, radio, channel, retry=False, **options):
+        """WiFi capture on a radio: channel=, bandwidth= (20..320), duration= s, filter=, ...; the pcap is copied
+        into the step folder (lf_create_station.py sniff)."""
+        return self.command("sniff", retry=retry, radio=radio, channel=channel, **options)
 
     def discard(self):
         """Drop the incomplete step (its folder is kept) so later steps can run."""

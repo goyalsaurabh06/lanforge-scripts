@@ -130,7 +130,9 @@ for name, path, own in (("roam_robot", ["roam", "robot"], {"robot_ip", "waypoint
                                                   "profiles, ...; listed in run())."])
 for name, cmd, args in (("create_stations", "create", ""), ("connect", "connect", "device_list"),
                         ("disconnect", "disconnect", "device_list"), ("delete", "delete", "device_list"),
-                        ("groups", "groups", ""), ("profiles", "profiles", ""), ("dut", "dut", "")):
+                        ("groups", "groups", ""), ("profiles", "profiles", ""), ("dut", "dut", ""),
+                        ("set_radio", "set_radio", ""), ("vap", "vap", ""), ("vlan", "vlan", ""),
+                        ("sniff", "sniff", "")):
     p = parser_of("stations", [cmd])
     first = inspect.getdoc(getattr(s, name)).split("\n\n")[0]
     docs[name] = doc(first, [IND + "Options of `lf_create_station.py %s` (keyword = option without dashes):" % cmd]

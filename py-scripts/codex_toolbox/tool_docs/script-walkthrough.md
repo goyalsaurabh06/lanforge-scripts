@@ -71,7 +71,7 @@ python3 examples/workflow_api_example.py --run-id lab-002 report
 
 ```text
 Report #3 written
-.../l3_l4_toolbox_results/workflows/lab-002/steps/report-3/attempt-1/report.html
+.../toolbox_results/workflows/lab-002/steps/report-3/attempt-1/report.html
 ```
 
 The overall report covers rounds #1 and #2: 59 of 61 verdicts passed (96.7%). The report folder also holds `overall_by_test.csv`, `overall_by_client.csv`, and `scenario_summary.csv`.

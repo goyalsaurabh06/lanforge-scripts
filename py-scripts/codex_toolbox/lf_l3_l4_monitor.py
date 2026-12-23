@@ -17,6 +17,44 @@ from lf_l3_l4_report import _num, append_csv, fields_query, kind_of, token_of, w
 
 logger = logging.getLogger(__name__)
 
+# Extended Port Manager stats, as the webGUI's eMLSR / MLMR / Wi-Fi capacity scripts read them (utils/wifi_stats.py,
+# emlsr.get_mlo_data): /wifi-stats/all/ counters per client (cumulative since the port came up; the parent radio's when
+# the client has none) and /mlo/all per-link state of MLO (Wi-Fi 7 multi-link) clients. Written only when LANforge
+# returns data for the run's clients; the report charts them when the files have rows.
+AMPDU_BUCKETS = ("0_1", "2_10", "11_19", "20_28", "29_37", "38_46", "47_55", "56_79", "80_103", "104_127", "128_151",
+                 "152_175", "176_199", "200_223", "224_247")
+WIFI_STATS_FIELDS = tuple(
+    ["v_%s_bw_%d" % (d, b) for d in ("rx", "tx") for b in (20, 40, 80, 160, 320)]
+    + ["v_%s_mcs_%d" % (d, i) for d in ("rx", "tx") for i in range(14)]
+    + ["v_%s_nss_%d" % (d, i) for d in ("rx", "tx") for i in range(1, 5)]
+    + ["%s_ampdu_len_%s" % (d, b) for d in ("rx", "tx") for b in AMPDU_BUCKETS])
+MLO_FIELDS = ("active", "channel", "bandwidth", "nss", "rx signal", "noise", "rx rate (last)", "tx rate (last)",
+              "rx bytes", "tx bytes", "rx pkts", "tx pkts", "our address", "peer address")
+API_META = {"handler", "uri", "buttons", "empty", "candela.lanforge.HttpMlo"}
+
+
+def api_records(reply):
+    """(key, row) of every record in a LANforge reply: {"interfaces": [{eid: row}]}, {eid: row} or nested lists."""
+    for key, value in (reply or {}).items():
+        if key in API_META:
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if not isinstance(item, dict):
+                continue
+            nested = [(k, v) for k, v in item.items() if isinstance(v, dict)]
+            if nested and len(nested) == len(item):
+                yield from nested
+            else:
+                yield key, item
+
+
+def port_of_link(key, row):
+    """1.1.25.0.emlsr_sta_0 (an MLO link) -> 1.1.emlsr_sta_0, the client port it belongs to."""
+    parts = str(row.get("eid") or row.get("entity id") or key).split(".")
+    if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+        return "%s.%s.%s" % (parts[0], parts[1], row.get("alias") or parts[-1])
+    return None
+
 
 class Monitor:
     """Realtime part of a run: run() samples the endpoints every `interval` s into the combined CSV (one row per
@@ -25,6 +63,8 @@ class Monitor:
     of the run's clients once into <stem>_wifi_msgs.csv (on by default, --no_wifi_msgs = off), and <stem>_run.json
     (what the report needs besides the CSV).
     Diagnostics go to <stem>_monitor_log.csv. evaluate() calls the reporting script with the saved files."""
+    extended, ext_rows, ext_cols, ext_now = {}, {}, {}, {}  # no extended stats unless __init__ turns them on
+
     # 1-minute averages are not sampled (L4 'rx rate (1m)' / 'tx-rate-1m', L3 endp 'rx rate (1m)');
     # '(last)' is the realtime rate
     ONE_MIN = re.compile(r"(\(1m\)|-1m)$")
@@ -72,8 +112,13 @@ class Monitor:
         return out
 
     def __init__(self, lf, names, csv_file=None, interval=1, probe=True, flush=60, groups=None, duts=None,
-                 watch=None, detailed=False, wifi_msgs=True, layers=None, multithread=False):
+                 watch=None, detailed=False, wifi_msgs=True, layers=None, multithread=False, extended=True):
         self.lf, self.names, self.interval, self.probe, self.flush = lf, names, interval, probe, flush
+        # extended Port Manager: /wifi-stats/all/ + /mlo/all every sample -> <stem>_wifi_stats.csv / _mlo.csv
+        self.extended = {"wifi_stats": self.wifi_stats, "mlo": self.mlo_links} if extended else {}
+        self.ext_rows = {kind: [] for kind in self.extended}
+        self.ext_cols = {kind: [] for kind in self.extended}
+        self.ext_now, self.ext_ports, self.ext_parent = {}, set(), {}
         # the toolbox's traffic layers {kind: class}: each one's stats() is read every sample; their shared
         # verdict targets (CONNS) and what each L4 suite fetched (RUN_INFO) go into <stem>_run.json
         self.layers = layers or {}
@@ -86,7 +131,7 @@ class Monitor:
         self.watch = list(watch or [])  # client ports sampled every second without endpoints (port reset)
         self.detailed = detailed  # --detailed_csv: the report also splits the data by test suite and by client
         self.groups = groups or {}  # {port: group} with --group_name: a 'group' column everywhere
-        self.csv = csv_file or time.strftime("l3_l4_monitor_%Y%m%d_%H%M%S.csv")
+        self.csv = csv_file or time.strftime("monitor_%Y%m%d_%H%M%S.csv")
         self.fault_csv = os.path.splitext(self.csv)[0] + "_faults.csv"
         self.faults, self.missing_streak = {}, {}
         self.faults_dirty = False
@@ -129,6 +174,8 @@ class Monitor:
                      "conns": {n: targets[n] for n in names if n in targets},
                      "duts": duts or {}, "pass_pct": None, "radios": self.radios(),
                      "suites": {t: v for t, v in suites.items() if any(token_of(n) == t for n in names)}}
+        self.ext_ports = {p for p in monitored_ports if p}
+        self.ext_parent = {p: str(r).split(" ")[0] for p, r in self.meta["radios"].items()}
         self.write_meta()
         if self.wifi_on:  # what LANforge holds now is from before this run: seen (no clock compare, clocks can differ)
             try:
@@ -189,12 +236,14 @@ class Monitor:
         """Query active traffic layers, Port Manager, and optionally WiFi messages concurrently."""
         endpoints = {}
         jobs = {}
-        worker_count = len(self.samplers) + 1 + int(poll_wifi)
+        worker_count = len(self.samplers) + 1 + int(poll_wifi) + len(self.extended)
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="monitor-query") as pool:
             for kind, sampler in self.samplers.items():
                 jobs[kind] = pool.submit(self.timed_query, sampler.stats)
             jobs["port"] = pool.submit(self.timed_query, self.port_stats)
+            for kind, query in self.extended.items():
+                jobs[kind] = pool.submit(self.timed_query, self.extended_query(kind, query))
             wifi_job = pool.submit(self.timed_query, self.wifi_read) if poll_wifi else None
 
         self.query_seconds = {}
@@ -206,6 +255,9 @@ class Monitor:
             self.query_seconds[kind] = seconds
             if kind == "port":
                 ports = stats
+                continue
+            if kind in self.extended:
+                self.ext_now[kind] = stats
                 continue
             if stats is None:
                 if kind not in self.unavailable:
@@ -261,7 +313,56 @@ class Monitor:
             #     if field not in self.SKIP_FIELDS["probe"]:
             #         row["probe." + field] = value
             rows.append(row)
+        self.extended_rows(ts)
         return rows
+
+    def extended_query(self, kind, query):
+        """The query, or nothing once LANforge refused it (older LANforge without the endpoint): logged once."""
+        def run():
+            try:
+                return query()
+            except Exception as e:
+                self.extended.pop(kind, None)
+                self.log_event(logging.INFO, "Extended Port Manager %s not available (%s: %s): not collected",
+                               kind, type(e).__name__, e)
+                return {}
+        return run
+
+    def wifi_stats(self):
+        """{client port: row} of /wifi-stats/all/ counters; a client without its own row gets its radio's
+        ("source" says which, as the webGUI's generic_monitor does)."""
+        by_id = {}
+        for key, row in api_records(self.lf.json_get("/wifi-stats/all/")):
+            for name in (row.get("entity id"), row.get("eid"), key):
+                if name:
+                    by_id.setdefault(str(name), row)
+        out = {}
+        for port in self.ext_ports:
+            source = port if port in by_id else self.ext_parent.get(port)
+            row = by_id.get(source) if source else None
+            if row and any(_num(row.get(f)) for f in WIFI_STATS_FIELDS):
+                out[port] = dict({f: row.get(f) for f in WIFI_STATS_FIELDS}, source=source)
+        return out
+
+    def mlo_links(self):
+        """{client port: {link: row}} of /mlo/all for the run's MLO clients."""
+        out = {}
+        for key, row in api_records(self.lf.json_get("/mlo/all")):
+            port = port_of_link(key, row) if "active" in row else None
+            if port in self.ext_ports:
+                link = str(row.get("eid") or key)
+                out.setdefault(port, {})[link] = {f: row.get(f) for f in MLO_FIELDS}
+        return out
+
+    def extended_rows(self, ts):
+        for port, row in self.ext_now.get("wifi_stats", {}).items():
+            self.ext_rows["wifi_stats"].append(dict({"timestamp": ts, "port": port,
+                                                     "client name": self.client_names.get(port, port)}, **row))
+        for port, links in self.ext_now.get("mlo", {}).items():
+            for link, row in links.items():
+                self.ext_rows["mlo"].append(dict({"timestamp": ts, "port": port, "link": link,
+                                                  "client name": self.client_names.get(port, port)}, **row))
+        self.ext_now = {}
 
     def record_missing_endpoints(self, missing, timestamp):
         """Update one durable fault row per missing endpoint and mark previously missing endpoints recovered."""
@@ -380,6 +481,10 @@ class Monitor:
         if self.wifi:
             append_csv(self.csv_stem_file("_wifi_msgs.csv"), self.wifi, self.wifi_cols)
             self.wifi.clear()
+        for kind, ext in self.ext_rows.items():
+            if ext:
+                append_csv(self.csv_stem_file("_%s.csv" % kind), ext, self.ext_cols[kind])
+                ext.clear()
         if self.rows:
             out = self.client_rows(self.rows)
             append_csv(self.csv, out, self.cols)

@@ -83,7 +83,7 @@ passes a command's result dictionary as a keyword argument. A nonzero toolbox ex
 
 ## Results files
 
-The default results folder is `codex_toolbox/l3_l4_toolbox_results/<date_time>_<command>_<tests>/`.
+The default results folder is `codex_toolbox/toolbox_results/<date_time>_<command>_<tests>/`.
 
 | File | Contents |
 |---|---|
@@ -450,12 +450,12 @@ Normal terminal output filters repetitive multiline `LFRequest.py` API response 
 is still written to the run's `.log` file. Global `--debug` shows the full responses and verbose data in the terminal.
 
 ```bash
-python3 lf_l3_l4_report.py l3_l4_toolbox_results/<run folder>/                    # every run in the folder
-python3 lf_l3_l4_report.py l3_l4_toolbox_results/<run folder>/l3_l4_suite.csv --pass_pct 90
-python3 lf_l3_l4_report.py l3_l4_toolbox_results/<run folder>/ --detailed_csv   # + the by-suite / by-client files
+python3 lf_l3_l4_report.py toolbox_results/<run folder>/                    # every run in the folder
+python3 lf_l3_l4_report.py toolbox_results/<run folder>/<tests>_parallel.csv --pass_pct 90
+python3 lf_l3_l4_report.py toolbox_results/<run folder>/ --detailed_csv   # + the by-suite / by-client files
 ```
 
-**Results.** Each run gets a new folder `codex_toolbox/l3_l4_toolbox_results/<date_time>_<cmd>_<tests>/` with:
+**Results.** Each run gets a new folder `codex_toolbox/toolbox_results/<date_time>_<cmd>_<tests>/` with:
 - `<csv-stem>_faults.csv` when expected endpoints are missing from LANforge stats. One bounded row per endpoint lists
   client, Resource Manager name, traffic, layer, reason, occurrence/streak counts, and recovery state/time.
 - A dynamically named CSV from the command, suites, and execution mode (or the explicit `--csv` name), one row per
@@ -513,6 +513,75 @@ URL, bytes per URL; video: stream, quality, target, player stats; L3: rate set p
 
 Rows are written to the CSV every `--flush` seconds (default 60) and then freed from memory. If a sample fails, the rows
 so far are written and sampling continues. `--csv` with a directory (e.g. `/tmp/x/a.csv`) is used as given instead.
+
+## Radios, virtual APs, VLANs and WiFi capture
+
+Four lab-setup commands, taken from the webGUI's `lf_modify_radio.py`, `create_vap.py` and `lf_sniff_radio.py`
+(VLANs from lanforge-scripts' `create_qvlan.py`). They live in `lf_create_station.py`. They are also
+commands of `lf_l3_l4_toolbox.py`, steps of a JSON scenario and of a workflow, and calls in `lf_l3_l4_suites.py` and
+`toolbox_workflow.Workflow`. Not yet run on a lab: checked against a fake LANforge (`tools/toolbox_check.py`).
+
+| Command | What it does | LANforge commands |
+|---|---|---|
+| `set_radio` | channel (`36`, `37e` for 6 GHz, `AUTO`), `--antenna` 1x1..8x8 / all, `--txpower`, `--country`, `--radio_mode` on one or more radios | `set_wifi_radio` |
+| `vap` | `--num` VAPs per `--radio`: `--ssid`, `--security` open/wep/wpa/wpa2/wpa3, `--channel`, `--bandwidth` 20..320, static `--ip`; `--delete` removes | `set_wifi_radio`, `add_vap`, `set_port` |
+| `vlan` | 802.1Q VLANs `--vid 10,20` on `--port 1.1.eth1`, `--dhcp` or static `--ip`; `--delete` removes | `add_vlan`, `set_port` |
+| `sniff` | monitor port on `--radio`, `--channel` + `--bandwidth` (center frequency worked out, or `--center_freq`), `--duration` s capture, `--local_outfile` copy; monitor removed after | `set_wifi_radio`, `add_monitor`, `sniff_port`, `iw` over SSH |
+
+VAP flags follow `create_vap.py`: the security flag, 802.11d on 5/6 GHz, 802.11h + 802.11u on DFS channels 52-144,
+the bandwidth's HT flags, and PMF required (`ieee80211w` 2) for WPA3. For widths over 20 MHz, `sniff` needs SSH to the
+radio's resource (`--ssh_user` / `--ssh_passwd`, default lanforge/lanforge; needs `pip install paramiko`).
+`--no_ssh` captures at 20 MHz on the radio's channel.
+
+```bash
+# the same options for lf_create_station.py and lf_l3_l4_toolbox.py
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 set_radio --radio 1.1.wiphy0 --channel 36 --antenna 2x2
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --ssid lab-ap --security wpa2 \
+    --passwd '<wifi-password>' --channel 36 --bandwidth 80
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 vlan --port 1.1.eth1 --vid 10,20 --dhcp
+python3 lf_l3_l4_toolbox.py --mgr 192.168.1.10 sniff --radio 1.1.wiphy3 --channel 36 --bandwidth 80 \
+    --duration 30 --local_outfile ./capture.pcap
+
+# workflow: saved as setup #N / capture #N under the run ID (a sniff's pcap goes into its step folder)
+python3 lf_l3_l4_toolbox.py workflow --run-id lab-004 --mgr 192.168.1.10 vap --radio 1.1.wiphy0 --ssid lab-ap \
+    --security wpa2 --password-env VAP_PASSWORD
+python3 lf_l3_l4_toolbox.py workflow --run-id lab-004 sniff --radio 1.1.wiphy3 --channel 36 --duration 30
+```
+
+JSON scenario steps take the command's options in `args`. A VAP passphrase can come from `{"password_env": "NAME"}`:
+
+```json
+{"id": "radio", "action": "set_radio", "args": ["--radio", "1.1.wiphy0", "--channel", "36"]},
+{"id": "ap", "action": "vap", "args": ["--radio", "1.1.wiphy0", "--ssid", "lab-ap", "--security", "wpa2",
+                                      "--passwd", {"password_env": "VAP_PASSWORD"}]},
+{"id": "vlans", "action": "vlan", "args": ["--port", "1.1.eth1", "--vid", "10,20", "--dhcp"]},
+{"id": "capture", "action": "sniff", "args": ["--radio", "1.1.wiphy3", "--channel", "36", "--duration", "30"]}
+```
+
+Python: `lf_l3_l4_suites.set_radio(mgr, radio, channel=...)`, `.vap(mgr, radio=..., ssid=...)`, `.vlan(...)`,
+`.sniff(mgr, radio, channel, ...)`; `Workflow(run_id).set_radio(...)` / `.vap(...)` / `.vlan(...)` / `.sniff(...)`;
+`examples/workflow_api_example.py ... radio | vap | vlan | sniff`.
+
+## Extended Port Manager stats: Wi-Fi stats and MLO links
+
+Every monitored run also reads the extended Port Manager data the webGUI's eMLSR, MLMR and Wi-Fi capacity scripts
+use. This is on by default; `--no_extended_stats` turns it off.
+
+- `GET /wifi-stats/all/`: bandwidth (20-320 MHz), MCS 0-13, NSS 1-4 and A-MPDU length counters, received (`v_rx_*`,
+  `rx_ampdu_*`) and sent (`v_tx_*`, `tx_ampdu_*`), per client. A client without its own row gets its parent radio's,
+  and the `source` column says which. Written to `<csv stem>_wifi_stats.csv`.
+- `GET /mlo/all`: per MLO link of each client: active, channel, bandwidth, NSS, RSSI, noise, rx / tx rate (last),
+  bytes, packets, link MACs. Written to `<csv stem>_mlo.csv`.
+
+A file is written only when LANforge returns data for the run's clients. When one has rows, the report adds the
+following charts by itself:
+- **Wi-Fi stats:** the share of frames per bandwidth, MCS, NSS and A-MPDU length, for download and upload. The
+  counters are cumulative, so the chart uses last minus first per client. A radio shared by several clients is
+  counted once, and a counter that reset is handled.
+- **MLO links:** each link's rx and tx rate over time, plus a table per link with channel, bandwidth, NSS, share of
+  time active, average RSSI, average rates and MB moved.
+
+Not yet run on a lab: checked with fake LANforge replies (`tools/toolbox_check.py`).
 
 ## Verified commands
 
@@ -651,7 +720,7 @@ python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 suite tcp --device_list 1.1.sta0000
 python3 lf_l3_l4_toolbox.py --mgr 10.28.3.23 suite http,tcp --device_list 1.1.sta0000,1.2.sta10 --upstream 1.1.eth3 --duration 20s --multicon 2 --cx_cnt 2 --download 4M --upload 1M
 ```
 2026-11-09 — after the rename: 6/6 PASS (tcp 2.00/2 dl, 0.50/0.5 ul per CX = 4M / 1M per client); results in
-`l3_l4_toolbox_results/2026-11-09_11-41-22_suite_http-tcp/`.
+`toolbox_results/2026-11-09_11-41-22_suite_http-tcp/`.
 
 ### Multi-conn + multi-endpoint output (10.28.3.23, multicast as part of L3)
 
@@ -950,7 +1019,7 @@ python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 suite http,ftp,browser,video,t
   --device_list all --upstream 1.1.eth2 --upload 100K --download 250K --max_speed 1000000 --duration 10m \
   --reset_clients virtual --reset_count 3 --reset_interval 60 --post_cleanup_cx --yes
 # re-score / split an existing run without rerunning it
-python3 lf_l3_l4_report.py l3_l4_toolbox_results/<run>/l3_l4_suite.csv --detailed_csv
+python3 lf_l3_l4_report.py toolbox_results/<run>/<tests>_parallel.csv --detailed_csv
 # real clients: connect them first, then reset (Android over ADB, WE-CAN server = --upstream IP)
 python3 lf_l3_l4_toolbox.py --mgr 192.168.245.117 suite port_reset --device_list real --connect --ssid Testing_wpa2 \
   --security wpa2 --passwd lanforge --upstream 1.1.eth2 --reset_count 3 --reset_interval 30 --yes
@@ -1003,7 +1072,7 @@ What the command does, option by option:
   the clients settle `--atten_settle` 30 s, all suites run for `--duration`; then the same at 55 dB. `--atten all`
   (default) = every attenuator on the LANforge (here 1.1.3253, 1.1.3257, 1.1.3264, 1.1.3266, 1.1.3269); list
   them to use only some, e.g. `--atten 1.1.3253,1.1.3257`. At the end they go back to their starting levels.
-- Files per level: `l3_l4_suite_atten<dB>dB.csv`, `_summary.csv`, `_port_reset.csv`, `_run.json`; one `.log` for
+- Files per level: `<tests>_parallel_atten<dB>dB.csv`, `_summary.csv`, `_port_reset.csv`, `_run.json`; one `.log` for
   the whole run.
 - Not the same as `roam attenuators --hop ...`: hops there are named groups of attenuators (one per AP) that are
   faded against each other to make clients roam; `--atten_steps` sets ALL the listed attenuators to the same level.

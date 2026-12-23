@@ -34,6 +34,14 @@ ACTIONS (run in the order given; any subset, any later time, same run ID):
     info         everything saved under the run ID (client sets, suites, rounds, reports)
     discard      drop an incomplete step you do not want to retry (its folder is kept)
 
+    lab setup and capture (each one saved as setup #N / capture #N under the run ID):
+    radio        configure --radio: --channel (36, 37e, AUTO), --antenna (1x1 .. 4x4, all), --txpower, --country
+    vap          virtual AP(s) on --radio broadcasting --ssid (--security, --password), --vap_num, --channel,
+                 --bandwidth, --vap_ip / --vap_netmask; with clients after it, the stations join that AP
+    vlan         802.1Q VLANs --vlan_ids on --vlan_port, DHCP (or --vlan_ip / --vlan_netmask)
+    sniff        capture on --sniff_radio at --sniff_channel (--bandwidth, --sniff_duration, --sniff_filter);
+                 the pcap is saved in the step folder
+
 TESTCASE SETTINGS (used when a suite is created):
     --l3 'TEST key=value ...'  tcp udp qos mcast tcp6 udp6: download, upload, multiconn, multiendp, tos, ttl ...
                                (over the script's own: tcp/tcp6 download=5M, udp/udp6/qos download=2M,
@@ -70,6 +78,17 @@ EXAMPLES:
     # Create the CXs of chosen tests first, run them later
     python3 examples/workflow_api_example.py --run-id asus-003 --upstream 1.1.eth3 tcp udp multicast --create_only
     python3 examples/workflow_api_example.py --run-id asus-003 tcp udp --series
+
+    # Lab setup: radio channel, a WPA2 VAP + 4 stations on it, VLANs, then a capture during a round
+    python3 examples/workflow_api_example.py --run-id lab-004 --mgr 192.168.245.117 --radio 1.1.wiphy0 \
+        --channel 36 --antenna 2x2 radio
+    python3 examples/workflow_api_example.py --run-id lab-004 --radio 1.1.wiphy0 --ssid lab-ap --channel 36 \
+        --bandwidth 80 --password '<wifi-password>' vap
+    python3 examples/workflow_api_example.py --run-id lab-004 --stations 4 --radio 1.1.wiphy1 --ssid lab-ap \
+        --password '<wifi-password>' clients
+    python3 examples/workflow_api_example.py --run-id lab-004 --vlan_port 1.1.eth1 --vlan_ids 10,20 vlan
+    python3 examples/workflow_api_example.py --run-id lab-004 --sniff_radio 1.1.wiphy3 --sniff_channel 36 \
+        --bandwidth 80 --sniff_duration 30 sniff
 
     # Single tests: together in one round, or one round each, with or without port reset
     python3 examples/workflow_api_example.py --run-id asus-003 --upstream 1.1.eth3 tcp udp multicast --parallel
@@ -237,11 +256,45 @@ def run_single_tests(wf, args, tests):
         run_tests(wf, args, tests, "+".join(tests), args.port_reset)
 
 
+def lab_setup(wf, args, action):
+    """radio / vap / vlan / sniff: one workflow step each (setup #N, capture #N)."""
+    def given(**options):
+        return {key: value for key, value in options.items() if value is not None}
+    if action == "radio":
+        if args.radio == "auto":
+            sys.exit("radio needs --radio, e.g. 1.1.wiphy0")
+        wf.set_radio(args.radio, **given(channel=args.channel, antenna=args.antenna, txpower=args.txpower,
+                                         country=args.country))
+    elif action == "vap":
+        if args.radio == "auto" or not args.ssid:
+            sys.exit("vap needs --radio and --ssid")
+        secret = password(args) if args.security != "open" else None
+        wf.vap(args.radio, args.ssid, **given(num=args.vap_num, security=args.security, password_env=secret,
+                                              channel=args.channel, bandwidth=args.bandwidth, ip=args.vap_ip,
+                                              netmask=args.vap_netmask))
+    elif action == "vlan":
+        if not (args.vlan_port and args.vlan_ids):
+            sys.exit("vlan needs --vlan_port and --vlan_ids")
+        wf.vlan(args.vlan_port, args.vlan_ids, **given(dhcp=not args.vlan_ip or None, ip=args.vlan_ip,
+                                                       netmask=args.vlan_netmask))
+    elif action == "sniff":
+        radio, channel = args.sniff_radio or args.radio, args.sniff_channel or args.channel
+        if radio == "auto" or not channel:
+            sys.exit("sniff needs --sniff_radio and --sniff_channel")
+        wf.sniff(radio, channel, **given(bandwidth=args.bandwidth, duration=args.sniff_duration,
+                                         filter=args.sniff_filter))
+    done = wf.last["steps"]
+    print("%s: %s" % (action, ", ".join(toolbox_scenario.workflow_label(wf.state()["steps"], key) for key in done)))
+
+
+LAB_ACTIONS = ["radio", "vap", "vlan", "sniff"]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("actions", nargs="+", metavar="ACTION",
                    choices=["clients", "suites"] + TESTS + list(ALIASES) + list(ROUNDS)
-                   + ["combinations", "run", "report", "info", "discard"],
+                   + ["combinations", "run", "report", "info", "discard"] + LAB_ACTIONS,
                    help="clients, suites, single tests (%s, multicast), named rounds (%s), combinations, report, "
                         "run, info, discard" % (", ".join(TESTS), ", ".join(ROUNDS)))
     p.add_argument("--run-id", help="the run to use (default: a new run for clients, else the latest run)")
@@ -259,6 +312,23 @@ def main():
     g.add_argument("--password-env", default="WIFI_PASSWORD",
                    help="environment variable holding the Wi-Fi password (default WIFI_PASSWORD; asked if unset)")
     g.add_argument("--server_ip", help="LANforge IP reachable from Android phones (with --connect_real)")
+    g = p.add_argument_group("lab setup and capture (radio, vap, vlan, sniff)")
+    g.add_argument("--channel", help="radio / VAP channel: 6, 36, 149, 37e (6 GHz) or AUTO")
+    g.add_argument("--antenna", help="radio antennas in use: 1x1, 2x2, 3x3, 4x4, 8x8 or all")
+    g.add_argument("--txpower", help="radio tx power in dBm, or DEFAULT")
+    g.add_argument("--country", type=int, help="radio country code number, e.g. 840 (default: keep)")
+    g.add_argument("--bandwidth", help="VAP / capture width in MHz: 20, 40, 80, 160, 320")
+    g.add_argument("--vap_num", type=int, help="VAPs on --radio (default 1)")
+    g.add_argument("--vap_ip", help="static IP of the first VAP (the next ones count up)")
+    g.add_argument("--vap_netmask", help="VAP netmask (default 255.255.255.0)")
+    g.add_argument("--vlan_port", help="parent port for VLANs, e.g. 1.1.eth1")
+    g.add_argument("--vlan_ids", help="VLAN IDs, e.g. 10,20")
+    g.add_argument("--vlan_ip", help="static IP of the first VLAN (default DHCP)")
+    g.add_argument("--vlan_netmask", help="VLAN netmask (default 255.255.255.0)")
+    g.add_argument("--sniff_radio", help="radio to capture on, e.g. 1.1.wiphy3 (default --radio)")
+    g.add_argument("--sniff_channel", help="capture channel (default --channel)")
+    g.add_argument("--sniff_duration", type=int, help="capture seconds (default 60)")
+    g.add_argument("--sniff_filter", help='capture filter, e.g. "type mgt subtype beacon"')
     g = p.add_argument_group("suites")
     g.add_argument("--upstream", help="upstream port for the suites, e.g. 1.1.eth3")
     g.add_argument("--upload", default="1M", help="upload rate per client (default 1M)")
@@ -335,6 +405,8 @@ def main():
                 toolbox_scenario.print_workflow_info(wf.state(), wf.folder)
             elif action == "discard":
                 wf.discard()
+            elif action in LAB_ACTIONS:
+                lab_setup(wf, args, action)
     except WorkflowError as error:
         sys.exit("\n%s\nFix the cause and run the same action again with --retry, or drop the step with the "
                  "discard action." % error)

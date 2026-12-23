@@ -253,7 +253,7 @@ def run(names, mgr, clients="all", upstream=None, duration="60s", mgr_port=8080,
         a run that cannot start (no client matches, nothing created) returns passed False with the error.
 
         Options (keyword = the `suite` option without dashes):
-        optional arguments:
+        general:
             no_report= (True)            skip the reports written by default at the end of the run
                 (lf_l3_l4_report.reports: report.html, + the floor-plan report after a robot roam)
             num= (default 0)             total new virtual stations, or max to fill every currently free slot
@@ -291,6 +291,9 @@ def run(names, mgr, clients="all", upstream=None, duration="60s", mgr_port=8080,
                 commented out in Monitor.sample)
             no_wifi_msgs= (True)         do not collect WiFi messages (default: every supplicant / driver message of the
                 run's clients, GET /wifi-msgs, once into <csv stem>_wifi_msgs.csv, for debugging)
+            no_extended_stats= (True)    do not collect the extended Port Manager stats (default: GET /wifi-stats/all/
+                bandwidth / MCS / NSS / A-MPDU counters and GET /mlo/all MLO links of the run's clients every sample
+                into <csv stem>_wifi_stats.csv / _mlo.csv, charted in the report when there is data)
             flush= (default 60)          seconds between CSV writes; memory is freed after each (0 = write only at the
                 end)
             pass_pct= (default 80)       PASS threshold. L4 requires transferred bytes and checks the URL success
@@ -846,7 +849,7 @@ def create_stations(mgr, mgr_port=8080, **options):
     create).
 
         Options of `lf_create_station.py create` (keyword = option without dashes):
-        optional arguments:
+        general:
             num= (default 0)             total new virtual stations, or max to fill every currently free slot
             radio= (default auto)        auto (default: dynamically use all radios by free capacity), resources (1.2),
                 or exact radios (1.1.wiphy0)
@@ -898,7 +901,7 @@ def connect(mgr, device_list="", mgr_port=8080, **options):
     or each group_name= group on its profile_name= profile (lf_create_station.py connect).
 
         Options of `lf_create_station.py connect` (keyword = option without dashes):
-        optional arguments:
+        general:
             ssid=                        network name (case-sensitive)
             security= (open|owe|owe_advanced|psk|psk2|psk3|...) same value for every client kind; *_enterprise uses the
                 options below
@@ -965,7 +968,7 @@ def delete(mgr, device_list, cx=False, mgr_port=8080):
     """Delete virtual stations (real clients are never deleted); cx=True also removes the traffic on them.
 
         Options of `lf_create_station.py delete` (keyword = option without dashes):
-        optional arguments:
+        general:
             cx= (True)                   also stop and delete every CX / endpoint on those stations (L3, multicast, L4,
                 Generic)
     """
@@ -978,7 +981,7 @@ def groups(mgr, mgr_port=8080, **options):
     """List groups and the clients they match now; group=[...] + save=True stores, pick= / delete= ... (groups).
 
         Options of `lf_create_station.py groups` (keyword = option without dashes):
-        optional arguments:
+        general:
             create= (True)               show every client on the system numbered, ask a group name (next free gN
                 suggested) and the numbers; prints the inline --group options, saves on --save or 'y'
             pick= ([...])                same without questions (repeat), e.g. g1=1,3-5 g2=android,+4@1.2
@@ -1008,7 +1011,7 @@ def profiles(mgr, mgr_port=8080, **options):
     """List network profiles; profile=["name ssid=... security=... passwd=..."] + save=True stores (profiles).
 
         Options of `lf_create_station.py profiles` (keyword = option without dashes):
-        optional arguments:
+        general:
             save= (True)                 write the inline --group / --profile into the files
             delete=                      comma list of profiles to remove from the file
         groups and profiles:
@@ -1036,7 +1039,7 @@ def dut(mgr, mgr_port=8080, **options):
     LANforge's DUT database, list=True lists them (dut).
 
         Options of `lf_create_station.py dut` (keyword = option without dashes):
-        optional arguments:
+        general:
             dut_name=                    DUT name, e.g. AP1
             ssid=                        the DUT's SSID
             passwd=                      its password (not needed for open / owe)
@@ -1065,6 +1068,90 @@ def dut(mgr, mgr_port=8080, **options):
                 but not used (clients join any AP of the SSID)
     """
     return stations("dut", mgr, mgr_port, **options)
+
+
+# ---- lab setup: radios, virtual APs, VLANs, WiFi capture (as the webGUI) ----
+
+def set_radio(mgr, radio, mgr_port=8080, **options):
+    """Configure radios: channel, antennas (NSS), tx power, country, mode (set_radio).
+
+        Options of `lf_create_station.py set_radio` (keyword = option without dashes):
+        general:
+            radio=                       radio EID(s), comma separated, e.g. 1.1.wiphy0,1.2.wiphy1
+            channel=                     channel number (6, 36, 149), 6 GHz with e (37e), or AUTO
+            antenna= (1x1|2x2|3x3|4x4|8x8|all) antennas / spatial streams in use (all = every one)
+            txpower=                     tx power in dBm, or DEFAULT
+            country=                     country code number (e.g. 840 = US); default: keep the radio's
+            radio_mode= (a|a7|aAX|abg|abgn|abgn7|abgnAC|...) 802.11 mode the radio allows
+    """
+    return stations("set_radio", mgr, mgr_port, radio=radio, **options)
+
+
+def vap(mgr, mgr_port=8080, **options):
+    """Create virtual APs on radios (radio=, ssid=, num= ...), or delete= them (vap).
+
+        Options of `lf_create_station.py vap` (keyword = option without dashes):
+        general:
+            radio=                       radio EID(s), comma separated, e.g. 1.1.wiphy0,1.2.wiphy1 (VAPs on each)
+            num= (default 1)             VAPs per radio (default 1)
+            ssid=                        SSID the VAPs broadcast
+            security= (open|wep|wpa|wpa2|wpa3) default open
+            passwd= (default [BLANK])    passphrase (not for open)
+            channel=                     channel number (6, 36, 149), 6 GHz with e (37e), or AUTO; sets the radio first
+                (default: keep the radio's)
+            bandwidth= (20|40|80|160|320) channel width in MHz (default: the radio's widest)
+            radio_mode= (a|a7|aAX|abg|abgn|abgn7|abgnAC|...) 802.11 mode of the VAP
+            prefix= (default vap)        name prefix (default vap) -> vapNNNN
+            start= (default auto)        numbering: auto (first unused) or a number
+            delete=                      delete these VAPs instead, e.g. 1.1.vap0000,1.1.vap0001
+            ip=                          static IP of the first port; the next ports count up from it
+            netmask=                     static netmask (default 255.255.255.0)
+            gateway=                     static gateway
+    """
+    return stations("vap", mgr, mgr_port, **options)
+
+
+def vlan(mgr, mgr_port=8080, **options):
+    """Create 802.1Q VLANs on a port (port=, vid=, dhcp= / ip= ...), or delete= them (vlan).
+
+        Options of `lf_create_station.py vlan` (keyword = option without dashes):
+        general:
+            port=                        parent port, e.g. 1.1.eth1
+            vid=                         VLAN IDs, comma separated, e.g. 10,20 -> 1.1.eth1.10, 1.1.eth1.20
+            delete=                      delete these VLANs instead, e.g. 1.1.eth1.10
+            ip=                          static IP of the first port; the next ports count up from it
+            netmask=                     static netmask (default 255.255.255.0)
+            gateway=                     static gateway
+            dhcp= (True)                 use DHCP instead of a static IP
+    """
+    return stations("vlan", mgr, mgr_port, **options)
+
+
+def sniff(mgr, radio, channel, mgr_port=8080, **options):
+    """Capture WiFi frames on a radio for duration= s into a pcap on the LANforge (+ local_outfile=) (sniff).
+
+        Options of `lf_create_station.py sniff` (keyword = option without dashes):
+        general:
+            radio=                       radio EID, e.g. 1.1.wiphy3
+            channel=                     channel number (6, 36), 6 GHz with e (37e)
+            bandwidth= (20|40|80|160|320) capture width in MHz (default 20)
+            center_freq=                 center MHz for 40+ MHz (default: the standard channel block)
+            duration= (default 60)       seconds (default 60)
+            monitor_name= (default moni0) monitor port name (default moni0)
+            outfile= (default /home/lanforge/capture.pcap) pcap path on the LANforge resource
+            local_outfile=               also copy the pcap here (SFTP)
+            filter=                      capture filter, e.g. "type mgt subtype beacon"
+            snaplen=                     bytes kept per frame (default all)
+            sniff_using= (default dumpcap) dumpcap (default) | tshark, comma list with mate_terminal / mate_xterm /
+                mate_kill_dumpcap
+            keep_monitor= (True)         leave the monitor port after the capture
+            no_ssh= (True)               skip the SSH iw step (20 MHz on the radio's channel only; no --local_outfile)
+            ssh_host=                    resource to SSH to (default: the radio's resource IP)
+            ssh_user= (default lanforge)
+            ssh_passwd= (default lanforge)
+            ssh_port= (default 22)
+    """
+    return stations("sniff", mgr, mgr_port, radio=radio, channel=channel, **options)
 
 
 __all__ = (["run", "suites", "toolbox", "stations", "command_line", "argv_for", "read_summary", "roam_robot",

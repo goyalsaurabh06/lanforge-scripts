@@ -25,6 +25,10 @@ FIELDS = {
     "run": {"args", "cx", "select", "port_reset", "delay", "start_at"},
     "report": {"runs", "manual"},
 }
+# Lab setup and capture steps, as lf_create_station.py / lf_l3_l4_toolbox.py set_radio | vap | vlan | sniff:
+# {"id": ..., "action": "vap", "args": ["--radio", "1.1.wiphy0", "--ssid", "lab-ap", ...]}
+PORT_ACTIONS = ("set_radio", "vap", "vlan", "sniff")
+FIELDS.update({action: {"args", "password_env"} for action in PORT_ACTIONS})
 
 
 def add_parser(subcommands):
@@ -67,6 +71,10 @@ def add_workflow_parser(subcommands, stations, add_traffic_args, add_monitor_arg
     connect.add_argument("--password-env", help="read the Wi-Fi password from this environment variable")
     connect.add_argument("--pre_cleanup", "--precleanup", action="store_true",
                          help="remove traffic CXs and endpoints attached to selected clients before connecting")
+
+    stations.add_ports_parsers(commands)  # set_radio / vap / vlan / sniff steps (setup #N / capture #N)
+    commands.choices["vap"].add_argument("--password-env", help="read the VAP passphrase from this environment "
+                                                                "variable")
 
     create = commands.add_parser("create", help="create one traffic suite using --proto")
     suite = commands.add_parser("suite", help="create and number suites by name without starting them")
@@ -141,7 +149,7 @@ def run_profiles(step, actions):
 # A CLI workflow names its steps itself: the run ID is the only name the user gives. Each kind of step is numbered
 # in creation order (client set #1, suite #1, round #1, report #1) and saved under the key "<kind>-<number>".
 WORKFLOW_KINDS = {"stations": "set", "clients": "set", "connect": "set", "create": "suite", "run": "round",
-                  "report": "report"}
+                  "report": "report", "set_radio": "setup", "vap": "setup", "vlan": "setup", "sniff": "capture"}
 
 
 def workflow_kind_actions(kind):
@@ -231,7 +239,7 @@ def step_args(toolbox, action, step, profile=None):
         if isinstance(item, str):
             flags.append(item)
             continue
-        if (action not in ("stations", "connect") or not flags or flags[-1] != "--passwd"
+        if (action not in ("stations", "connect", "vap") or not flags or flags[-1] != "--passwd"
                 or not isinstance(item, dict) or item.keys() != {"password_env"} or password_env is not None):
             raise ValueError("Only --passwd can take a single password_env object in args")
         password_env = item["password_env"]
@@ -260,6 +268,8 @@ def step_args(toolbox, action, step, profile=None):
         flags = ["--ssid", "__scenario_profile__", *flags]
     if action == "stations":
         args = toolbox.parse_args(["stations", *flags])
+    elif action in PORT_ACTIONS:
+        args = toolbox.parse_args([action, *flags])
     elif action == "connect":
         args = toolbox.lf_create_station.parse_args(["connect", *flags])
         if args.device_list or args.group_name or args.group or args.profile or args.profile_name:
@@ -302,7 +312,7 @@ def load_plan(toolbox, path):
         unknown = step.keys() - FIELDS[action] - {"id", "action"}
         if unknown:
             raise ValueError(f"{key}: unexpected fields {', '.join(sorted(unknown))}")
-        if action in ("stations", "create", "run"):
+        if action in ("stations", "create", "run") + PORT_ACTIONS:
             parsed[key] = step_args(toolbox, action, step)
         if action == "create":
             refs = named_refs(step.get("clients"))
@@ -409,6 +419,33 @@ class Scenario:
         if name not in profiles:
             raise ValueError(f"Saved Wi-Fi profile {name!r} was not found")
         return step_args(self.tb, action, settings, profiles[name])
+
+    def ports(self, step, args, folder):
+        """set_radio / vap / vlan / sniff on the run's manager. A sniff's pcap is copied into the step folder
+        unless --local_outfile names another place. Result: radios / created / deleted ports, or the pcap."""
+        args.cmd = step["action"]
+        args.mgr = self.state["manager"]
+        variable = getattr(args, "password_env_arg", None) or step.get("password_env") or \
+            getattr(args, "password_env", None)
+        if variable and args.cmd == "vap":
+            if not os.environ.get(variable):
+                raise ValueError(f"Set the environment variable {variable} before creating VAPs")
+            args.passwd = os.environ[variable]
+        if args.cmd == "sniff" and not args.local_outfile and not args.no_ssh:
+            args.local_outfile = str(folder / os.path.basename(args.outfile))
+        result = self.tb.lf_create_station.ports_command(self.manager(), args)
+        out = {"command": args.cmd}
+        if "ports" in result:
+            out["created"] = result["ports"]
+        for field in ("radios", "deleted", "pcap"):
+            if field in result:
+                out[field] = result[field]
+        if result.get("local"):
+            local = Path(result["local"]).resolve()
+            inside = local.is_relative_to(self.output.resolve())
+            out["artifact" if inside else "local"] = local.relative_to(self.output.resolve()).as_posix() \
+                if inside else str(local)
+        return out
 
     def wifi_args(self, args, settings):
         args.mgr = self.state["manager"]
@@ -770,7 +807,7 @@ class Scenario:
         note = "Run ID %s · %d rounds" % (escape(self.state["run_id"]), len(rows))
         links = ('<a href="scenario_summary.csv">rounds CSV</a> · <a href="overall_by_test.csv">tests CSV</a> · '
                  '<a href="overall_by_client.csv">clients CSV</a> · <a href="#levels">each round\'s full report</a>')
-        report = Path(self.tb.rp.write_overall(str(folder), "Overall report · %s" % self.state["run_id"], note,
+        report = Path(self.tb.rp.write_overall(str(folder), "Candela Report · Overall · %s" % self.state["run_id"], note,
                                                rounds, details, links))
         return {"report": self.link(report), "summary": self.link(summary), "runs": ids}
 
@@ -783,6 +820,8 @@ class Scenario:
             args = self.saved_profile_args("connect", step["configure"])
         if action in ("stations", "clients", "connect"):
             return self.clients(step, args, folder)
+        if action in PORT_ACTIONS:
+            return self.ports(step, args, folder)
         if action == "create":
             return self.create(step, args, folder)
         if action == "run":
@@ -871,6 +910,8 @@ def execute_step(scenario, step, state_path):
     previous = state["steps"].get(key)
     due = wait_for_run(step, state) if action == "run" else None
     attempt = previous["attempt"] + 1 if previous else 1
+    while (scenario.output / "steps" / key / f"attempt-{attempt}").exists():  # a discarded step keeps its folders
+        attempt += 1
     folder = scenario.output / "steps" / key / f"attempt-{attempt}"
     entry = {"action": action, "fingerprint": fingerprint(step), "status": "running", "attempt": attempt,
              "started_at": datetime.now(timezone.utc).isoformat()}
@@ -916,6 +957,11 @@ def print_workflow_done(state, key):
         print(f"  Round #{workflow_round_numbers(entries)[key]} done: {verdict_text(result)}", flush=True)
     elif entry["action"] == "report":
         print(f"  Report #{workflow_report_numbers(entries)[key]} written", flush=True)
+    elif entry["action"] in PORT_ACTIONS:
+        done = result.get("created") or result.get("deleted") or result.get("radios") or []
+        what = "deleted" if result.get("deleted") else "configured" if result.get("radios") else "created"
+        text = f"{len(done)} port(s) {what}: {', '.join(done)}" if done else f"capture {result.get('pcap', '')}"
+        print(f"  {label[0].upper() + label[1:]} done: {text}", flush=True)
 
 
 @contextmanager
@@ -1087,6 +1133,9 @@ def print_workflow_status(state):
             detail = f"{len(result['ports'])} clients, {verdict_text(result)}"
         elif "ports" in result:
             detail = f"{len(result['ports'])} clients"
+        elif entry["action"] in PORT_ACTIONS:
+            detail = ", ".join(result.get("created") or result.get("deleted") or result.get("radios") or
+                               [result.get("artifact") or result.get("pcap", "")])
         else:
             detail = ""
         print(f"{workflow_label(entries, key):<22} {entry['action']:<9} {entry['status']:<11} {detail}")
@@ -1216,8 +1265,11 @@ def workflow_label(entries, key):
         return key
     numbers = workflow_numbers(entries, workflow_kind_actions(kind))
     number = numbers.get(key, len(numbers) + 1)  # an incomplete step gets the next number
-    names = {"set": "client set", "suite": "suite", "round": "round", "report": "report"}
+    names = {"set": "client set", "suite": "suite", "round": "round", "report": "report", "setup": "setup",
+             "capture": "capture"}
     label = f"{names[kind]} #{number}"
+    if kind == "setup":
+        label += f" ({entry['action']})"
     if kind == "suite":
         label += f" ({entry.get('test') or entry.get('result', {}).get('test', '')})"
     return label
