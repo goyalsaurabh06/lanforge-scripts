@@ -128,6 +128,7 @@ class Monitor:
                      "port_reset_groups": {port: self.groups[port] for port in self.watch if port in self.groups},
                      "conns": {n: targets[n] for n in names if n in targets},
                      "duts": duts or {}, "pass_pct": None, "radios": self.radios(),
+                     "kinds": self.client_kinds(monitored_ports),
                      "suites": {t: v for t, v in suites.items() if any(token_of(n) == t for n in names)}}
         self.write_meta()
         if self.wifi_on:  # what LANforge holds now is from before this run: seen (no clock compare, clocks can differ)
@@ -157,6 +158,24 @@ class Monitor:
             if eid in mine and r.get("parent dev"):
                 radio = "%s.%s" % (eid.rsplit(".", 1)[0], r["parent dev"])
                 out[eid] = " · ".join(x for x in (radio, drv.get(radio)) if x)
+        return out
+
+    def client_kinds(self, ports):
+        """{client port: [kind, OS]} ("real", "Android") for the run's clients, read once.
+
+        The report used to take them only from the log's "Targets:" line, which is DEBUG-only now: at normal log
+        levels a run on 11 real devices was reported as "11 virtual · 0 real".
+        """
+        try:
+            import lf_create_station
+            clients = lf_create_station.list_clients(self.lf)
+        except Exception as e:  # noqa: BLE001 -- the report then falls back to the log, as before
+            self.log_event(logging.DEBUG, "client kinds not read: %s: %s", type(e).__name__, e)
+            return {}
+        out = {}
+        for c in clients:
+            if c.get("port") in ports:
+                out[c["port"]] = [c.get("kind") or "unknown", c.get("os") or ""]
         return out
 
     def write_meta(self):

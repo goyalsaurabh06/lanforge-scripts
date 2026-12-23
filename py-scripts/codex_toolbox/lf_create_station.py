@@ -250,8 +250,20 @@ def keyed(items, key="name"):
     return {k: v for item in items for k, v in item.items()}
 
 
+def keyed_reply(reply, plural, singular, key="eid"):
+    """keyed() of a LANforge reply, under whichever key it used.
+
+    One entity comes back under the singular key: a unit with one resource
+    answers /resource/all with "resource": {...}, not "resources": [...].
+    Read only under "resources", 10.28.3.103 had no LANforge resource and
+    so no virtual client, and every suite on its stations found "none".
+    """
+    reply = reply or {}
+    return keyed(reply.get(plural) or reply.get(singular), key=key)
+
+
 def _has_ip(p):
-    return p.get("ip") not in (None, "", "0.0.0.0")
+    return str(p.get("ip") or "").strip().upper() not in ("", "0.0.0.0", "DELETED")
 
 
 def is_enterprise(security):
@@ -341,7 +353,7 @@ def list_clients(lf):
         if res in lanforge and p.get("port type") == "WIFI-STA" and not p.get("phantom"):
             clients.append({"kind": "virtual", "os": "LANforge", "eid": res, "port": eid, "name": p.get("alias"),
                             "radio": "%s.%s" % (res, p.get("parent dev"))})
-    for name, d in keyed((lf.json_get("/adb/all") or {}).get("devices")).items():  # the Interop tab
+    for name, d in keyed_reply(lf.json_get("/adb/all"), "devices", "device", key="name").items():  # Interop tab
         if str(d.get("phantom")).lower() == "true":
             continue
         _, adb_res, serial = name.split(".")
@@ -394,13 +406,13 @@ def wifi_port(clients, field=None):
 
 def connected(clients):
     """Clients that are on a network now (WiFi port up with an IP); logs the rest."""
-    off = [c for c in clients if not c.get("ip")]
+    off = [c for c in clients if not _has_ip(c)]
     for c in off:
         logger.warning("Skipping %s %s %s: %s", c["kind"], c["os"], c["port"] or c["name"],
                        "WE-CAN app offline (configure it to start the app)" if c.get("app_offline") else
                        "not connected (ssid %s)" %
                        (c.get("ssid") or "-"))
-    return [c for c in clients if c.get("ip")]
+    return [c for c in clients if _has_ip(c)]
 
 
 SELECT_FIELDS = ("kind", "os", "ssid", "eid", "port", "name", "serial", "user")

@@ -322,7 +322,18 @@ class Traffic:
             state = "STOPPED"
 
         def set_cx_state(cx):
-            self.lf.json_post("/cli-json/set_cx_state", {"test_mgr": "default_tm", "cx_name": cx, "cx_state": state})
+            # A CX started ~0.1 s after LANforge first lists it can be refused (rv 22, Invalid argument): ping
+            # (Generic, started first) never ran in a tcp,udp,ping round and scored 0 %. Refused starts are retried.
+            for attempt in range(6 if action == "start" else 1):
+                if attempt:
+                    time.sleep(1)
+                    logger.info("Starting %s again: LANforge refused the start", cx)
+                answer = self.lf.json_post("/cli-json/set_cx_state",
+                                           {"test_mgr": "default_tm", "cx_name": cx, "cx_state": state})
+                if answer is not None:
+                    return
+            if action == "start":
+                logger.warning("LANforge refused to start %s", cx)
 
         def start_or_stop_endpoint(endpoint):
             self.lf.json_post("/cli-json/%s_endp" % action, {"endp_name": endpoint})
@@ -1577,9 +1588,29 @@ def setup_clients(lf, args):
     return all_ports, os_of, stations
 
 
-def run_round(lf, args, tests, ports, os_of, csv_file):
+def run_round(lf, args, tests, ports, os_of, csv_file, attenuation_steps=None):
     """Create traffic, sample one round, and report its verdicts."""
     names = []
+    try:
+        return _run_round(lf, args, tests, ports, os_of, csv_file, names, attenuation_steps)
+    except BaseException:
+        # Includes cancellation and errors while creating a later suite.
+        if names:
+            try:
+                stop_traffic(lf, names)
+            except Exception:
+                logger.exception("Could not stop the round's traffic after an error")
+        raise
+    finally:
+        if names and (args.post_cleanup_cx or args.post_cleanup_all):
+            try:
+                delete_traffic(lf, names)
+            except Exception:
+                logger.exception("Could not delete the round's traffic")
+
+
+def _run_round(lf, args, tests, ports, os_of, csv_file, names, attenuation_steps=None):
+    """Run a round while its caller retains the traffic names for cleanup."""
     resetter = None
     for test, clients in test_targets(args, tests, ports, os_of):
         if not clients:
@@ -1598,17 +1629,17 @@ def run_round(lf, args, tests, ports, os_of, csv_file):
         logger.warning("No traffic or port resets to run for %s", ", ".join(tests))
         return {}, []
 
-    samples = sample_round(lf, args, names, csv_file, resetter)
+    samples = sample_round(lf, args, names, csv_file, resetter, attenuation_steps=attenuation_steps)
+    if names and attenuation_steps:
+        return samples  # sample_attenuation already evaluated every level
     logger.info("Evaluating %s with a %g%% pass threshold", ", ".join(tests), args.pass_pct)
     results = samples.evaluate(args.pass_pct)
-    if names and (args.post_cleanup_cx or args.post_cleanup_all):
-        logger.info("Deleting the round's %d traffic name(s)", len(names))
-        delete_traffic(lf, names)
     return results, samples.summary
 
 
-def sample_round(lf, args, names, csv_file, resetter=None, *, strict_reset=False):
-    """Start, sample and stop traffic, with optional concurrent port resets."""
+def sample_round(lf, args, names, csv_file, resetter=None, *, strict_reset=False, attenuation_steps=None):
+    """Start, sample and stop traffic, with optional concurrent port resets. Returns the Monitor, or with
+    attenuation_steps sample_attenuation's (results, summary)."""
     duration = args.duration if names else None
     watch = []
     reset_done = None
@@ -1639,6 +1670,8 @@ def sample_round(lf, args, names, csv_file, resetter=None, *, strict_reset=False
         if names:
             logger.info("Starting %d traffic name(s)", len(names))
             start_traffic(lf, names)
+            if attenuation_steps:
+                return sample_attenuation(lf, args, names, csv_file, attenuation_steps)
             logger.info("Sampling every %g s for %s into %s", args.interval, duration, csv_file)
             stop_sampling = None
         else:
@@ -1781,38 +1814,88 @@ def attenuators(lf):
         items = [items]
     out = {}
     for item in items:
+        if not isinstance(item, dict):
+            continue
+        # A unit with ONE attenuator answers {"attenuator": {"entity id": ..., "module 1": ...}}: the fields
+        # themselves, not {eid: fields} as in the list of several. Read field by field it raised
+        # "'str' object has no attribute 'get'" and every attenuation run on such a unit stopped at once.
+        if "entity id" in item or "module 1" in item:
+            item = {item.get("entity id") or item.get("name"): item}
         for eid, row in item.items():
+            if not eid or not isinstance(row, dict):
+                continue
+            if str(row.get("state", "")).strip().lower() == "phantom":
+                continue
             modules = []
             for i in range(1, 9):
                 value = row.get("module %d" % i)
-                if value not in (None, ""):
-                    modules.append(float(value))
-            out[eid] = modules
+                modules.append(None if value in (None, "") else float(value))
+            while modules and modules[-1] is None:
+                modules.pop()
+            if modules:
+                out[eid] = modules
     return out
+
+
+def attenuation_snapshot(lf, spec):
+    """Read the selected attenuators and preserve the real module indices."""
+    now = attenuators(lf)
+    eids = list(now) if not spec or spec == "all" else split_commas(spec)
+    unknown = sorted(set(eids) - set(now))
+    if not eids or unknown:
+        raise SystemExit("No connected attenuator for %s (available: %s)"
+                         % (", ".join(unknown) or spec or "all", ", ".join(now) or "none"))
+    return {eid: now[eid] for eid in eids}
+
+
+def sample_attenuation(lf, args, names, csv_file, steps):
+    """Measure each dB level while the same traffic endpoints keep running."""
+    before = attenuation_snapshot(lf, args.atten)
+    target = ",".join(before)
+    results = {}
+    summary = []
+    try:
+        for index, db in enumerate(steps, 1):
+            set_attenuation(lf, target, db, args.atten_settle)
+            step_csv = "%s_atten%gdB_%d.csv" % (os.path.splitext(csv_file)[0], db, index)
+            logger.info("Attenuation %g dB (%d of %d) with traffic active", db, index, len(steps))
+            samples = monitor(lf, args, names, step_csv, duration=args.duration)
+            for name, passed in samples.evaluate(args.pass_pct).items():
+                results[(index, name)] = passed
+            summary.extend(dict(row, atten_db=db) for row in samples.summary)
+    finally:
+        restore_attenuation(lf, target, before)
+    return results, summary
+
+
+def restore_attenuation(lf, spec, before):
+    already_failed = sys.exc_info()[0] is not None
+    try:
+        set_attenuation(lf, spec, before)
+    except (Exception, SystemExit):
+        if not already_failed:
+            raise
+        logger.exception("Could not restore the attenuators after the run failed")
 
 
 def set_attenuation(lf, spec, levels, settle=0):
     """--atten: every module of the listed attenuators ('all' = every one) to `levels` (one dB value for all, or
     {eid: [dB per module]} to restore), then wait for the read-back (it lags a few s) and `settle` s for the clients.
     Returns the levels they had before."""
-    now = attenuators(lf)
-    if not spec or spec == "all":
-        eids = list(now)
-    else:
-        eids = split_commas(spec)
-    unknown = sorted(set(eids) - set(now))
-    if unknown:
-        raise SystemExit("no attenuator %s (have %s)" % (", ".join(unknown), ", ".join(now)))
+    now = attenuation_snapshot(lf, spec)
+    eids = list(now)
 
     want = {}  # eid -> dB per module
     for eid in eids:
         if isinstance(levels, dict):
             want[eid] = levels[eid]
         else:
-            want[eid] = [levels] * len(now[eid])
+            want[eid] = [levels if current is not None else None for current in now[eid]]
     for eid, dbs in want.items():
         shelf, resource, serno = LFUtils.name_to_eid(eid)[:3]
         for idx, db in enumerate(dbs):
+            if db is None:
+                continue
             lf.json_post("/cli-json/set_attenuator", {"shelf": shelf, "resource": resource, "serno": serno,
                                                        "atten_idx": idx, "val": int(round(db * 10))})  # ddB
 
@@ -1821,12 +1904,17 @@ def set_attenuation(lf, spec, levels, settle=0):
         read = attenuators(lf)
         settled = True
         for eid, dbs in want.items():
-            for have, wanted in zip(read.get(eid, []), dbs):
-                if abs(have - wanted) > 0.6:
+            actual = read.get(eid, [])
+            for idx, wanted in enumerate(dbs):
+                if wanted is None:
+                    continue
+                if idx >= len(actual) or actual[idx] is None or abs(actual[idx] - wanted) > 0.6:
                     settled = False
         if settled:
             break
         time.sleep(1)
+    else:
+        raise SystemExit("Attenuators did not reach the requested levels: " + ", ".join(eids))
 
     if isinstance(levels, dict):
         to = "restored"

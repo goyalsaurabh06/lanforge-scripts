@@ -1240,6 +1240,14 @@ def build_page(run, summ=None, floorplan_json=None):
     need = re.search(r"\(need ([\d.]+)%\)", log) or re.search(r"--pass_pct (\S+)", log)
     need = float(need.group(1)) if need else 80.0
     kind_of = kinds(log)
+    # _run.json "kinds" (runs from 2026-12-01 on): the log's Targets line is DEBUG-only, and without either every
+    # client counted as virtual
+    try:
+        with open(stem + "_run.json") as meta_file:
+            for port, pair in (json.load(meta_file).get("kinds") or {}).items():
+                kind_of.setdefault(port, tuple(pair))
+    except (OSError, ValueError):
+        pass
     radio_of = radios(stem, log)
     names = client_names(stem)
     cmd = re.search(r"Command: (.*)", log)

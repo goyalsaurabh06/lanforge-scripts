@@ -282,8 +282,16 @@ class AttenSweep:
 
     def read(self):
         out = {}
-        for item in (self.lf.json_get("/atten/list") or {}).get("attenuators", []):
+        reply = self.lf.json_get("/atten/list") or {}
+        items = reply.get("attenuators") or reply.get("attenuator") or []
+        for item in items if isinstance(items, list) else [items]:
+            if not isinstance(item, dict):
+                continue
+            if "entity id" in item or "module 1" in item:
+                item = {item.get("entity id") or item.get("name"): item}
             for eid, row in item.items():
+                if not eid or not isinstance(row, dict):
+                    continue
                 out[eid] = [float(row[k]) if row.get(k) not in (None, "") else None
                             for k in ("module %d" % i for i in range(1, 9))]
         return out

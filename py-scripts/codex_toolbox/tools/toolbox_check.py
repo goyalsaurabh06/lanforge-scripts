@@ -14,6 +14,7 @@ EXAMPLES:
     LANFORGE_SCRIPTS=/path/to/lanforge-scripts tools/toolbox_check.py   # folder moved outside lanforge-scripts
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -55,10 +56,16 @@ def helps():
         [["lf_create_station.py"]] + [["lf_create_station.py", c] for c in
                                       ("list", "radios", "create", "connect", "disconnect", "delete", "groups",
                                        "profiles", "dut")] + \
-        [["toolbox_roaming_standalone.py", m] for m in ("attenuators", "robot")] + [["lf_l3_l4_report.py"]]
-    bad = [" ".join(c) for c in cmds if subprocess.run(
-        [sys.executable, os.path.join(HERE, c[0])] + c[1:] + ["--help"],
-        capture_output=True).returncode != 0]
+        [["toolbox_roaming_standalone.py", m] for m in ("attenuators", "robot")] + [["lf_l3_l4_report.py"]] + \
+        [["lf_testcases.py"], ["lf_testcases.py", "list"], ["lf_testcases.py", "wifi_capacity"],
+         ["lf_testcases.py", "port_reset"], ["lf_testcases.py", "suite"], ["lf_testcases.py", "robot_roam"],
+         ["lf_testcases.py", "atten_roam"]]
+    def answers(c):
+        return subprocess.run([sys.executable, os.path.join(HERE, c[0])] + c[1:] + ["--help"],
+                              capture_output=True).returncode == 0
+
+    with ThreadPoolExecutor(max_workers=6) as pool:  # one at a time this took minutes on Windows
+        bad = [" ".join(c) for c, ok in zip(cmds, pool.map(answers, cmds)) if not ok]
     return "all %d" % len(cmds) if not bad else (_ for _ in ()).throw(AssertionError("failed: %s" % bad))
 
 
@@ -172,6 +179,30 @@ def logic(tb, rs):
     import tempfile
     import time
     cs = tb.lf_create_station
+    for ip in (None, "", "0.0.0.0", "DELETED", " deleted "):
+        assert not cs._has_ip({"ip": ip}), ip
+    assert cs._has_ip({"ip": "192.0.2.20"})
+    clients = [dict(kind="real", os="Linux", port="1.110.sta0000",
+                    name="deleted", ip="DELETED"),
+               dict(kind="virtual", os="LANforge", port="1.1.sta0001",
+                    name="live", ip="192.0.2.20")]
+    assert [c["port"] for c in cs.connected(clients)] == ["1.1.sta0001"]
+
+    class Replies:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def json_get(self, _url):
+            return self.reply
+
+    # One attenuator comes back as its fields, several as a list keyed by EID; both must read.
+    one = {"attenuator": {"entity id": "1.1.1008", "name": "1.1.1008", "module 1": "20.0", "module 2": "20.0",
+                          "module 3": "20.0", "module 4": "20.0", "module 5": "", "state": "Idle"}}
+    assert tb.attenuators(Replies(one)) == {"1.1.1008": [20.0, 20.0, 20.0, 20.0]}
+    several = {"attenuators": [{"1.1.3253": {"module 1": "0.0", "module 2": "10.0", "module 3": ""}},
+                               {"1.1.3257": {"module 1": "30.0"}}]}
+    assert tb.attenuators(Replies(several)) == {"1.1.3253": [0.0, 10.0], "1.1.3257": [30.0]}
+    assert tb.attenuators(Replies({})) == {}
     radios = [{"radio": "1.1.wiphy0", "free": 3}, {"radio": "1.2.wiphy0", "free": 5}]
     assert cs.station_count("max") == "max" and cs.station_count("4") == 4
     assert cs.station_start("auto") == "auto" and cs.station_start("7") == 7
@@ -311,7 +342,7 @@ def live(tb, cs, mgr):
     clients = cs.list_clients(lf)
     check("live: clients", lambda: "%d clients, %d connected" % (len(clients), len(cs.connected(clients))))
     check("live: endpoints", lambda: "l4 %d, l3 %d" % tuple(len(L(lf).existing()) for L in (tb.L4Test, tb.L3Test)))
-    check("live: attenuators", lambda: "%d found" % len((lf.json_get("/atten/list") or {}).get("attenuators", [])))
+    check("live: attenuators", lambda: "%d found" % len(tb.attenuators(lf)))
 
 
 def suites_api(su, tb):

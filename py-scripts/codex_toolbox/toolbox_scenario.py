@@ -872,6 +872,9 @@ def execute_step(scenario, step, state_path):
     due = wait_for_run(step, state) if action == "run" else None
     attempt = previous["attempt"] + 1 if previous else 1
     folder = scenario.output / "steps" / key / f"attempt-{attempt}"
+    while folder.exists():  # a discarded step leaves its number free but its folder in place
+        attempt += 1
+        folder = scenario.output / "steps" / key / f"attempt-{attempt}"
     entry = {"action": action, "fingerprint": fingerprint(step), "status": "running", "attempt": attempt,
              "started_at": datetime.now(timezone.utc).isoformat()}
     if due is not None:
@@ -920,17 +923,24 @@ def print_workflow_done(state, key):
 
 @contextmanager
 def output_lock(output):
-    try:
-        import fcntl
-    except ImportError as error:
-        raise ValueError("Run from a Toolbox host with POSIX file locking") from error
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".scenario.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError) as error:
             raise ValueError("Another Toolbox process is using this output folder") from error
-        yield
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def print_status(state, steps):
