@@ -1777,6 +1777,16 @@ class ZoomAutomation(Realm):
                     )
                 logger.info("Monitoring the Test")
                 time.sleep(5)
+            # the host uploads the dashboard CSV after ending the meeting, then its own log
+            if self.download_csv and not self.per_point_robo:
+                host_log = os.path.join(self.path, "zoom_client_logs", f"{self.real_sta_hostname[0]}.log")
+                for _ in range(60):
+                    if self.is_csv_available or os.path.exists(host_log):
+                        break
+                    logger.info("Waiting for the Zoom dashboard CSV from the host")
+                    time.sleep(5)
+                if not self.is_csv_available:
+                    logger.warning("The host did not send the Zoom dashboard CSV; the report will have no MOS")
         if self.per_point_robo:
             self.generic_endps_profile.stop_cx()
             self.cleanup_generic_endpoints()
