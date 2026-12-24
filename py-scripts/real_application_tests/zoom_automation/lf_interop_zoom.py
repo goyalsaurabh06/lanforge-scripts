@@ -2289,8 +2289,7 @@ class ZoomAutomation(Realm):
             if isinstance(source_data, dict):
                 return source_data
             if isinstance(source_data, list):
-                # report read-back: don't overwrite the stored per-point files
-                return self.summarize_audio_video(source_data, save=False) if source_data else {}
+                return self.summarize_audio_video(source_data) if source_data else {}
             return {}
 
         summary_data = self._get_summary_zoom_stats()
@@ -2303,7 +2302,7 @@ class ZoomAutomation(Realm):
 
         return {}
 
-    def _match_summary_data_to_hostnames(self, summary, host_key=None, save=True):
+    def _match_summary_data_to_hostnames(self, summary, host_key=None):
         if not summary or not self.real_sta_hostname:
             return summary
 
@@ -2350,9 +2349,7 @@ class ZoomAutomation(Realm):
             if source_key not in used_source_keys:
                 normalized_summary[source_key] = dict(stats)
         self._set_summary_zoom_stats(normalized_summary)
-        if not save:
-            pass
-        elif self.per_point_robo:
+        if self.per_point_robo:
             self.save_json(
                 self._get_summary_zoom_stats(),
                 f"{self.remote_login_url}_{self.current_cord}_{self.current_angle}_qos.json",
@@ -2467,11 +2464,11 @@ class ZoomAutomation(Realm):
         summary[host_device_key]["is_host"] = True
         return self._match_summary_data_to_hostnames(summary, host_device_key)
 
-    def summarize_audio_video(self, json_data, save=True):
+    def summarize_audio_video(self, json_data):
         """Summarize per-device audio and video stats from Zoom participant JSON.
 
         Returns {device_name: {metric_avg/max: value}} covering bitrate, jitter,
-        latency and packet loss. save=False skips writing the JSON files.
+        latency and packet loss.
         """
         if not json_data:
             summary_data = self._get_summary_zoom_stats()
@@ -2526,7 +2523,7 @@ class ZoomAutomation(Realm):
             host_device_key = next(iter(summary))
             summary[host_device_key]["is_host"] = True
 
-        return self._match_summary_data_to_hostnames(summary, host_device_key, save=save)
+        return self._match_summary_data_to_hostnames(summary, host_device_key)
 
     def check_tab_exists(self):
         """Check whether the 'generic' tab exists.
@@ -2753,7 +2750,7 @@ class ZoomAutomation(Realm):
             # only values the report shows count: a client Zoom merely listed has none
             row["has_data"] = any(value is not None for key, value in row.items()
                                   if key.startswith(("audio_", "video_")))
-            row["rating"] = self.report_mos_rating(row["overall_mos"])
+            row["rating"] = self.report_mos_rating(row["overall_mos"]) if row["overall_mos"] is not None else "–"
             rows.append(row)
         return rows
 
@@ -2793,8 +2790,8 @@ class ZoomAutomation(Realm):
         items = [{"label": "Total Clients Tested",
                   "value": f"{len(self.real_sta_hostname)} ({self.get_client_counts()})"}]
         if not self.has_dashboard_mos:
-            # MOS is expected only with --download_csv (admin account)
-            if self.download_csv:
+            # MOS is expected only with --download_csv (admin account); per-point reports don't read it
+            if self.download_csv and not self.per_point_robo:
                 items.append({"label": "MOS", "value": "Not available"})
         else:
             if self.audio:
@@ -2828,15 +2825,15 @@ class ZoomAutomation(Realm):
                 rated_names = {row["name"] for row in rated}
                 findings.append({"type": "positive", "text": (
                     "{} rated Good or Excellent, with an average Overall MOS of {:.2f} ({}).".format(
-                        f"All {len(rated_names)} clients with MOS" if len(rated_names) > 1
-                        else f"The only client with MOS ({escape(next(iter(rated_names)))})",
+                        f"All {len(rated_names)} clients with an Overall MOS" if len(rated_names) > 1
+                        else f"The only client with an Overall MOS ({escape(next(iter(rated_names)))})",
                         average_overall, self.report_mos_rating(average_overall)))})
             else:
                 findings.append({"type": "warning", "text": (
                     "{} rated Fair or Poor; the average Overall MOS was {:.2f} ({}).".format(
                         ", ".join(escape(name) for name in low), average_overall,
                         self.report_mos_rating(average_overall)))})
-        elif self.download_csv:
+        elif self.download_csv and not self.per_point_robo:
             findings.append({"type": "warning", "text": (
                 "No MOS rating was calculated: the Zoom dashboard CSV {}.".format(
                     "had no MOS for any client" if self.is_csv_available else "was not received"))})
@@ -4589,6 +4586,9 @@ def main():
                 zoom_automation.generate_report_from_api()
             time.sleep(5)
             zoom_automation.cleanup_generic_endpoints()
+            zoom_automation.stop_connectivity_monitoring()  # no-op once the report has stopped them
+            if zoom_automation.background_ping:
+                zoom_automation.background_ping.cleanup()
             # zoom_automation.move_ping_logs()
             zoom_automation.move_log_folder()
             logger.info("Done.")
