@@ -51,6 +51,7 @@ NOTES:
 
 import argparse
 import asyncio
+import base64
 import csv
 import glob
 import importlib
@@ -3652,18 +3653,19 @@ class ZoomAutomation(Realm):
 
         html_content = ""
 
-        if os.path.exists(video_path):
+        # embedded, so the HTML report shows them when opened over HTTP (file:// images are blocked there)
+        for title, image_path in (("Video Heatmap", video_path), ("Audio Heatmap", audio_path)):
+            if not os.path.exists(image_path):
+                html_content += (f"<p><i>{title} is not available - the capture may have failed or the browser was "
+                                 "closed before it was uploaded.</i></p>")
+                continue
+            with open(image_path, "rb") as image_file:
+                image_base64 = base64.b64encode(image_file.read()).decode("ascii")
             html_content += (
                 '<div style="page-break-before: always;"></div>'
-                '<h3 style="text-align:center;">Video Heatmap</h3>'
-                f'<div style="text-align:center;"><img src="file://{video_path}" style="width:100%; height:auto;"></img></div>'
-            )
-
-        if os.path.exists(audio_path):
-            html_content += (
-                '<div style="page-break-before: always;"></div>'
-                '<h3 style="text-align:center;">Audio Heatmap</h3>'
-                f'<div style="text-align:center;"><img src="file://{audio_path}" style="width:100%; height:auto;"></img></div>'
+                f'<h3 style="text-align:center;">{title}</h3>'
+                f'<div style="text-align:center;"><img src="data:image/png;base64,{image_base64}" '
+                'style="width:100%; height:auto;"></img></div>'
             )
 
         if html_content:
