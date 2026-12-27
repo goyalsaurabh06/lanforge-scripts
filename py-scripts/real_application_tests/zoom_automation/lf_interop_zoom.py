@@ -209,6 +209,8 @@ class ZoomAutomation(Realm):
         self.login_completed = False  # Initially set to False
         # Why the host's run failed before the meeting was ready, from /login_failed.
         self.login_failed_reason = None
+        self.host_error = None  # last wait_for_host_ready() failure, kept for the abort reason
+        self.abort_reason = None  # why the test stopped early; first Key Finding
         self.remote_login_url = ""  # Initialize remote login URL
         self.remote_login_passwd = ""  # Initialize remote login password
         self.signin_email = signin_email
@@ -1451,6 +1453,7 @@ class ZoomAutomation(Realm):
                 self.host_failure_coords if record_in is None else record_in
             )
             if not self.host_ever_ready:
+                self.abort_reason = f"{reason} at {where}" + (f": {self.host_error}" if self.host_error else "")
                 logger.error(
                     f"{reason} on the very first round ({where}) — this points to "
                     "a host device problem rather than a location issue. Aborting "
@@ -1463,6 +1466,7 @@ class ZoomAutomation(Realm):
             )
             return True
 
+        self.abort_reason = reason + (f": {self.host_error}" if self.host_error else "")
         logger.error(f"{reason}. Aborting test.")
         sys.exit(1)
 
@@ -1476,8 +1480,10 @@ class ZoomAutomation(Realm):
         """
         deadline = time.time() + timeout
         host_endp = self.generic_endps_profile.created_endp[0]
+        self.host_error = None
         while not self.login_completed:
             if self.login_failed_reason:
+                self.host_error = self.login_failed_reason
                 logger.error(
                     f"The host device ({host_endp}) could not get the meeting ready: "
                     f"{self.login_failed_reason}"
@@ -1486,6 +1492,7 @@ class ZoomAutomation(Realm):
                 self.cleanup_generic_endpoints()
                 return False
             if time.time() >= deadline:
+                self.host_error = f"no reply from the host device within {timeout} seconds"
                 logger.error(
                     f"Timed out after {timeout}s waiting for host device ({host_endp}) to log in."
                 )
@@ -1663,6 +1670,7 @@ class ZoomAutomation(Realm):
                 self._record_round_issue(self.host_failure_coords)
                 return True
             else:
+                self.abort_reason = "The host device did not send the start signal"
                 logger.error(
                     "Unable to get the start signal from the host device — aborting test."
                 )
@@ -2822,6 +2830,10 @@ class ZoomAutomation(Realm):
             low, high = fmt.format(min(values)), fmt.format(max(values))
             return low if low == high else f"{low}{sep}{high}"
 
+        if self.abort_reason:
+            findings.append({"type": "critical", "text": "The test was aborted. {}.".format(
+                escape(self.abort_reason.rstrip(".")))})
+
         if rated:
             low = sorted({row["name"] for row in rated if row["overall_mos"] < 3.5})
             if not low:
@@ -3066,7 +3078,7 @@ class ZoomAutomation(Realm):
         media = [label for enabled, label in [(self.audio, "Audio"), (self.video, "Video")] if enabled]
         metrics = (("bitrate", "Bitrate (kbps)", 1), ("latency", "Latency (ms)", 1), ("jitter", "Jitter (ms)", 1),
                    ("loss", "Pkt Loss (%)", 2))
-        if not media:
+        if not media or not any(row["has_data"] for _context, rows in location_rows for row in rows):
             return
 
         def sent_recv(row, prefix, metric, decimals):
@@ -3075,7 +3087,7 @@ class ZoomAutomation(Realm):
                 return "–"
             return " / ".join("–" if value is None else f"{value:.{decimals}f}" for value in values)
 
-        self.report.set_obj_html(_obj_title="Detailed Audio / Video Stats (Sent / Received)", _obj=(
+        self.report.set_obj_html(_obj_title="Detailed {} Stats (Sent / Received)".format(" / ".join(media)), _obj=(
             "The table{} below list{} the average sent and received {} statistics reported for each client. "
             "Values are shown as “Sent / Received”.".format(
                 "s" if len(location_rows) > 1 else "", "" if len(location_rows) > 1 else "s",
