@@ -3059,22 +3059,22 @@ class ZoomAutomation(Realm):
                                        self.ZOOM_RATING_COLORS if self.has_dashboard_mos else {})
 
     def add_detailed_stats_report(self, location_rows):
-        """Received / sent bitrate, latency, jitter and packet loss per client."""
+        """Sent / received bitrate, latency, jitter and packet loss per client."""
         media = [label for enabled, label in [(self.audio, "Audio"), (self.video, "Video")] if enabled]
         metrics = (("bitrate", "Bitrate (kbps)", 1), ("latency", "Latency (ms)", 1), ("jitter", "Jitter (ms)", 1),
                    ("loss", "Pkt Loss (%)", 2))
         if not media:
             return
 
-        def recv_sent(row, prefix, metric, decimals):
-            values = (row[f"{prefix}_{metric}"], row[f"{prefix}_sent_{metric}"])
+        def sent_recv(row, prefix, metric, decimals):
+            values = (row[f"{prefix}_sent_{metric}"], row[f"{prefix}_{metric}"])
             if all(value is None for value in values):
                 return "–"
             return " / ".join("–" if value is None else f"{value:.{decimals}f}" for value in values)
 
-        self.report.set_obj_html(_obj_title="Detailed Audio / Video Stats (Received / Sent)", _obj=(
-            "The table{} below list{} the average received and sent {} statistics reported for each client. "
-            "Values are shown as “Received / Sent”.".format(
+        self.report.set_obj_html(_obj_title="Detailed Audio / Video Stats (Sent / Received)", _obj=(
+            "The table{} below list{} the average sent and received {} statistics reported for each client. "
+            "Values are shown as “Sent / Received”.".format(
                 "s" if len(location_rows) > 1 else "", "" if len(location_rows) > 1 else "s",
                 " and ".join(label.lower() for label in media))))
         self.report.build_objective()
@@ -3083,7 +3083,7 @@ class ZoomAutomation(Realm):
                 continue  # already shown as "No data found"
             table = pd.DataFrame([{
                 "Device Name": row["label"],
-                **{f"{label} {title}": recv_sent(row, label.lower(), metric, decimals)
+                **{f"{label} {title}": sent_recv(row, label.lower(), metric, decimals)
                    for label in media for metric, title, decimals in metrics},
             } for row in rows])
             # drop all-"–" columns (client CSVs have no bitrate)
@@ -3680,7 +3680,13 @@ class ZoomAutomation(Realm):
                 logger.error(f"File not found: {csv_path}")
             else:
                 try:
-                    device_data = self.summarize_csv_audio_video(csv_path)
+                    api_data, device_data = device_data, self.summarize_csv_audio_video(csv_path)
+                    # the CSV often has only a max ("-/19 ms"); use the API average where it has no value
+                    for name, api_stats in api_data.items():
+                        stats = device_data.setdefault(name, {})
+                        for key, value in api_stats.items():
+                            if stats.get(key) is None:
+                                stats[key] = value
                 except Exception as e:
                     logger.error(f"Error while getting/reading: {self.csv_file_name}: {e}")
 
