@@ -2443,8 +2443,9 @@ class ZoomAutomation(Realm):
                     summary[device][metric_key] = parsed_value
 
             resolution = row.get("Video (Receiving) Resolution")
-            if self.get_resolution_height(resolution):
-                summary[device]["video_input_resolution"] = str(resolution).strip()
+            # always set, so every row of the per-client CSV has the same columns
+            summary[device]["video_input_resolution"] = (
+                str(resolution).strip() if self.get_resolution_height(resolution) else "")
 
             if (
                 csv_host_name
@@ -2517,8 +2518,9 @@ class ZoomAutomation(Realm):
                         summary[device][f"{m}_{f}_avg"] = round(
                             sum(vals) / len(vals), 2
                         )
-            if resolutions:
-                summary[device]["video_input_resolution"] = Counter(resolutions).most_common(1)[0][0]
+            # always set, so every row of the per-client CSV has the same columns
+            summary[device]["video_input_resolution"] = (
+                Counter(resolutions).most_common(1)[0][0] if resolutions else "")
 
         if summary and host_device_key not in summary:
             host_device_key = next(iter(summary))
