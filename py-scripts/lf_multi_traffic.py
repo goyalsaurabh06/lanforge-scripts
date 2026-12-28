@@ -12934,11 +12934,17 @@ class MultiTraffic(Realm):
                 traffic_tests.append({"yt_test": "YouTube Streaming", "zoom_test": "Zoom", "teams_test": "Microsoft Teams Call",
                                       "ftp_test": "FTP Test", "http_test": "HTTP Test"}
                                      .get(test_key, test_names.get(test_key, test_key)))
+        # SSIDs of the clients' Wi-Fi ports (the Test Suite ping's ports), with those the tests recorded
+        ssids = {str(ssid) for obj in test_objects.values() if obj is not None for ssid in (getattr(obj, "ssid_list", None) or [])}
+        for port in (getattr(self.suite_ping, "real_sta_list", None) or []):
+            shelf, resource, name = port.split(".", 2)
+            ssids.add(str(((self.json_get(f"/port/{shelf}/{resource}/{name}?fields=ssid") or {}).get("interface") or {}).get("ssid", "")))
+        ssids = sorted(ssid for ssid in ssids if ssid.strip() not in ("", "-", "NA"))
         report.set_table_title("Overall Test Verdict")
         report.build_table_title()
         report.set_table_dataframe(pd.DataFrame({
-            "Metric": ["Total Clients", "Execution Mode", "Traffic Tests", "Test Suite Score", "Overall Rating"],
-            "Result": [len(devices), "Sequential", ", ".join(traffic_tests),
+            "Metric": ["Total Clients", "SSID", "Execution Mode", "Traffic Tests", "Test Suite Score", "Overall Rating"],
+            "Result": [len(devices), ", ".join(ssids) if ssids else "Unavailable", "Sequential", ", ".join(traffic_tests),
                        score_text, rating],
         }))
         # The rating is shown as a coloured badge, as in the tests' own result tables
@@ -12948,31 +12954,20 @@ class MultiTraffic(Realm):
             f"<li>{html.escape(point)}</li>" for point in self.suite_summary_points(run_status, summaries, suite_score, unscored, test_names)) + "</ul>")
         report.build_objective()
 
-        ssids = sorted({str(ssid) for obj in test_objects.values() if obj is not None
-                        for ssid in (getattr(obj, "ssid_list", None) or []) if str(ssid).strip() not in ("", "-", "NA")})
         configured = [self.suite_configured_seconds(test_key) for test_key in self.series_tests]
-
-        def hms(seconds):
-            seconds = int(seconds)
-            return f"{seconds // 3600:02}:{seconds % 3600 // 60:02}:{seconds % 60:02}"
-        report.set_table_title("Test Setup Information")
-        report.build_table_title()
-        report.set_table_dataframe(pd.DataFrame({
-            "Component": ["SSID (seen on the clients)", "Test Duration (HH:MM:SS)"],
-            # Test Duration: the tests' configured durations added up
-            "Details": [", ".join(ssids) if ssids else "Unavailable", hms(sum(configured)) if None not in configured else "Unavailable"],
-        }))
-        report.build_table()
-
+        total_minutes, total_seconds = divmod(int(sum(configured)), 60) if None not in configured else (None, None)
         # How each test's run ended (from the run status), not a pass/fail of its results
         status_text = {"done": "Completed", "failed": "Failed", "started": "Failed", "stopped": "Stopped by user", "notstarted": "Not run"}
         report.set_table_title("Test Execution Summary")
         report.build_table_title()
         report.set_table_dataframe(pd.DataFrame({
-            "No.": range(1, len(self.series_tests) + 1),
-            "Test": [test_names.get(test_key, test_key) for test_key in self.series_tests],
-            "Configured Duration": [self.duration_dict.get(test_key, "") for test_key in self.series_tests],
-            "Run Status": [status_text.get(run_status[test_key], "Not run") for test_key in self.series_tests],
+            "No.": [*range(1, len(self.series_tests) + 1), ""],
+            "Test": [*(test_names.get(test_key, test_key) for test_key in self.series_tests), "Total"],
+            "Configured Duration": [*(self.duration_dict.get(test_key, "") for test_key in self.series_tests),
+                                    "Unavailable" if total_minutes is None else
+                                    " ".join(part for part in (f"{total_minutes} mins" if total_minutes else "",
+                                                               f"{total_seconds} secs" if total_seconds else "") if part) or "0 secs"],
+            "Run Status": [*(status_text.get(run_status[test_key], "Not run") for test_key in self.series_tests), ""],
         }))
         report.build_table()
 
