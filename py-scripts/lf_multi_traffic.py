@@ -13067,7 +13067,7 @@ class MultiTraffic(Realm):
                     no_download = (f"; {summary['zero_downloads']} of them completed no download" if summary.get("zero_downloads")
                                    else "; every client completed downloads")
                     points.append(f"{name} file downloads were rated {summary['rating']} (average client score "
-                                  f"{summary['score']:.2f}%) across {summary['devices']} client{'' if summary['devices'] == 1 else 's'}"
+                                  f"{summary['score']}%) across {summary['devices']} client{'' if summary['devices'] == 1 else 's'}"
                                   f"{no_download}.")
                 else:
                     points.append(f"{name} could not be scored: no client download results were collected.")
@@ -13075,16 +13075,26 @@ class MultiTraffic(Realm):
         ping = self.suite_ping
         if ping is not None and ping.bg_stats:
             rows = list(ping.bg_stats.values())
-            lossy = [row for row in rows if row["sent"] and row["loss_percent"] > 0]
             silent = [row["name"] for row in rows if not row["sent"]]
-            if lossy:
-                worst = max(lossy, key=lambda row: row["loss_percent"])
-                points.append(f"Background ping over the whole run: {len(lossy)} of {len(rows)} clients lost pings; the highest "
-                              f"loss was {worst['loss_percent']}% on {worst['name']}.")
+            # Downtime as in the ping table: lost pings plus the time after the client's last recorded ping
+            test_seconds, interval = ping.bg_stop_time - ping.bg_start_time, float(ping.interval)
+            downtime = []
+            for device, row in ping.bg_stats.items():
+                spans = [(max(0.0, (sequence - 1) * interval), min(test_seconds, sequence * interval), rtt)
+                         for sequence, rtt in (ping.bg_packet_results.get(device) or {}).items()]
+                spans = [span for span in spans if span[1] > span[0]]
+                down = sum(end - start for start, end, rtt in spans if rtt == 0) + test_seconds - max((end for _, end, _ in spans), default=0.0)
+                percent = round(down / test_seconds * 100, 2) if test_seconds > 0 else 0
+                if row["sent"] and percent > 0:
+                    downtime.append((percent, row["name"]))
+            if downtime:
+                worst = max(downtime)
+                points.append(f"Background ping over the whole run: {len(downtime)} of {len(rows)} clients had downtime; the highest "
+                              f"was {worst[0]}% on {worst[1]}.")
             elif len(silent) < len(rows):
                 pinged = len(rows) - len(silent)
-                points.append("Background ping over the whole run: no ping loss on the client." if pinged == 1 else
-                              f"Background ping over the whole run: no ping loss on any of the {pinged} clients that sent pings.")
+                points.append("Background ping over the whole run: no downtime on the client." if pinged == 1 else
+                              f"Background ping over the whole run: no downtime on any of the {pinged} clients that sent pings.")
             if silent:
                 points.append(f"Background ping sent no pings from {', '.join(silent)}, so their connectivity is unknown.")
         return points
