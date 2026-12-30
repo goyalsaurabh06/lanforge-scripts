@@ -168,6 +168,7 @@ class TeamsAutomation(Realm):
         rotations=None,
         do_robo=None,
         do_bs=None,
+        continuous_run=False,
         cycles=None,
         bssids=None,
         enable_mobile_stats=False,
@@ -271,7 +272,10 @@ class TeamsAutomation(Realm):
         self.user_list = []
         self.avg_csv_files_list = []
         self.do_robo = do_robo
-        self.do_bs = do_bs
+        # continuous_run: robot keeps moving through the coordinates --cycles times while the call runs (same traversal as
+        # band steering, but without the BSSID tracking report), so it reuses the do_bs code path
+        self.continuous_run = continuous_run
+        self.do_bs = do_bs or continuous_run
         self.hostname_to_station_map = {}
         self.running_averages = {}
         self.enable_mobile_stats = enable_mobile_stats
@@ -923,7 +927,8 @@ class TeamsAutomation(Realm):
                     self.generic_endps_profile.created_endp[i], cmd
                 )
             elif self.real_sta_os_types[i] == 'linux':
-                cmd = "su -l lanforge %s/ctteams.bash %s %s %s" % (
+                # su -l resets the environment; pass the desktop display so headed Chrome can start.
+                cmd = "su -l lanforge -c \"export DISPLAY=:0 XAUTHORITY=/home/lanforge/.Xauthority; %s/ctteams.bash %s %s %s\"" % (
                     self.linux_dir, self.wifi_interfaces_list[i], self.upstream_port, "client"
                 )
                 self.generic_endps_profile.set_cmd(
@@ -1861,10 +1866,15 @@ class TeamsAutomation(Realm):
                 "Call Type": " & ".join(label for enabled, label in [(self.audio, "Audio"), (self.video, "Video")] if enabled),
                 "Host Interface": f"{self.real_sta_hostname[0]} ({self.real_sta_list[0]})" if self.real_sta_list else "N/A",
             })
+            if self.continuous_run:
+                # no fixed duration in a continuous run: show the points and cycles instead
+                del config["Test Duration(hh:mm:ss)"]
+                config["Coordinates"] = ",".join(str(c) for c in self.coordinates)
+                config["Total Cycles"] = self.cycles
             self.generate_graphs_and_tables(report_frames)
             if self.do_robo and self.do_webui:
                 self.add_live_view_images_to_report()
-            if self.do_bs:
+            if self.do_bs and not self.continuous_run:
                 self.add_bandsteering_report_section()
             self.add_rssi_report()
             self.add_wifi_analysis_to_report()
@@ -3407,6 +3417,11 @@ def main():
             action="store_true",
         )
         robo.add_argument(
+            "--continuous_run",
+            help="Keep the call running while the robot moves through --coordinates --cycles times (no BSSID/band-steering report)",
+            action="store_true",
+        )
+        robo.add_argument(
             "--cycles", type=int, default=1, help="Number of cycles to run the test"
         )
 
@@ -3443,7 +3458,7 @@ def main():
             logger_config.load_lf_logger_config()
 
         rotations_enabled = False
-        if args.do_robo or args.do_bs:
+        if args.do_robo or args.do_bs or args.continuous_run:
             args.coordinates = args.coordinates.split(",") if args.coordinates else []
             args.rotations = (
                 [float(angle) for angle in args.rotations.split(",")]
@@ -3472,6 +3487,7 @@ def main():
             rotations=args.rotations,
             do_robo=args.do_robo,
             do_bs=args.do_bs,
+            continuous_run=args.continuous_run,
             cycles=args.cycles,
             bssids=args.bssids,
             rotations_enabled=rotations_enabled,
